@@ -588,7 +588,7 @@ function initNotify(params) {
     card.scrollIntoView({ block: "start" });
   }
 
-  const standalone = window.matchMedia("(display-mode: standalone)").matches
+  const standalone = (window.matchMedia ? window.matchMedia("(display-mode: standalone)").matches : false)
     || navigator.standalone === true;
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
     || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
