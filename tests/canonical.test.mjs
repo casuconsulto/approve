@@ -71,3 +71,38 @@ test("enroll code normalization matches agent", () => {
   assert.equal(normalizeEnrollCode(" ABCDE-FGHJK "), "abcdefghjk");
   assert.equal(normalizeEnrollCode("abcde fghjk"), "abcdefghjk");
 });
+
+// posix path normalization (slice 3 integration proof): a linux agent
+// keeps case in canonical bytes and declares path_normalization=posix
+// in the relay payload; the page must re-canonicalize identically or
+// it refuses to render. windows vectors above pin the other form.
+import { normalizePosixPath } from "../assets/canonical.js";
+
+test("posix path vectors: case and backslashes preserved", () => {
+  assert.equal(normalizePosixPath("/home/oz/Downloads/la-drill/"),
+    "/home/oz/Downloads/la-drill");
+  assert.equal(normalizePosixPath("/home/oz/./Downloads/../Desktop"),
+    "/home/oz/Desktop");
+  assert.equal(normalizePosixPath("//Host/Share/Dir"), "//Host/Share/Dir");
+  assert.equal(normalizePosixPath("/home/oz/back\\slash"), "/home/oz/back\\slash");
+  assert.equal(normalizePosixPath("/"), "/");
+});
+
+test("posix proposal bytes keep mixed-case paths", () => {
+  const proposal = {
+    id: "grant-1", verbs: ["D"], paths: ["/home/oz/Downloads/la-drill"],
+    tools: ["file_delete"], urls: [], headful: false, hard_delete: false,
+    backups: true, recursive_paths: [], issued_by: "oz-phone-passkey",
+    issued_at: "2026-12-15T18:00:00Z", expires_at: "2026-12-15T18:10:00Z",
+    reason: "proof",
+  };
+  const posix = canonicalProposalBytes(proposal, "posix");
+  assert.ok(posix.includes("/home/oz/Downloads/la-drill"), posix);
+  // the windows form lowercases: exactly the mismatch that made linux
+  // proposals unrenderable before the payload declared the form.
+  const windows = canonicalProposalBytes(proposal, "windows");
+  assert.ok(windows.includes("/home/oz/downloads/la-drill"), windows);
+  assert.notEqual(posix, windows);
+  // re-canonicalizing parsed posix bytes is a fixed point
+  assert.equal(canonicalProposalBytes(JSON.parse(posix), "posix"), posix);
+});

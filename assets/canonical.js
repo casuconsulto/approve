@@ -31,15 +31,23 @@ function cleanPath(p) {
   return joined;
 }
 
-// port of normalizeCanonicalPath(p, windows=true): backslashes to
-// slashes, volume (c:) or unc (//host/share) prefix preserved through
-// cleaning, whole path lowercased. the page always uses the windows
-// form; the agent's canonical bytes do too on the lenovo.
-export function normalizeWindowsPath(p) {
-  p = String(p).replaceAll("\\", "/");
+// port of the agent's normalizeCanonicalPath(p, windows): windows form
+// converts backslashes, preserves volume (c:) or unc (//host/share)
+// prefix through cleaning, and lowercases the whole path; posix form
+// preserves the unc-style prefix but keeps case and backslashes (linux
+// paths are case-sensitive; lowercasing them in canonical bytes would
+// sign a scope naming a different directory). which form applies is
+// the agent's call, declared in the relay payload as
+// path_normalization ("windows" | "posix") — the page must never
+// guess, because guessing wrong makes every approval fail closed.
+// found by the slice 3 integration proof: a linux agent's mixed-case
+// paths could not render on this page at all.
+export function normalizeCanonicalPath(p, windows = true) {
+  p = String(p);
+  if (windows) p = p.replaceAll("\\", "/");
   let prefix = "";
   let rest = p;
-  if (p.length >= 2 && p[1] === ":") {
+  if (windows && p.length >= 2 && p[1] === ":") {
     prefix = p.slice(0, 2);
     rest = p.slice(2);
   } else if (p.startsWith("//")) {
@@ -53,7 +61,16 @@ export function normalizeWindowsPath(p) {
     }
   }
   if (rest === "") rest = "/";
-  return (prefix + cleanPath(rest)).toLowerCase();
+  const out = prefix + cleanPath(rest);
+  return windows ? out.toLowerCase() : out;
+}
+
+export function normalizeWindowsPath(p) {
+  return normalizeCanonicalPath(p, true);
+}
+
+export function normalizePosixPath(p) {
+  return normalizeCanonicalPath(p, false);
 }
 
 function sortedDedup(items) {
@@ -67,10 +84,13 @@ function canonicalVerbs(verbs) {
 // canonical proposal bytes: sorted keys, every field explicit, no
 // whitespace, JSON.stringify string semantics (no html escaping).
 // proposal fields as in the grant json; times rfc3339 utc strings.
-export function canonicalProposalBytes(proposal) {
-  const paths = sortedDedup((proposal.paths || []).map(normalizeWindowsPath));
+// pathMode is the agent-declared path_normalization from the relay
+// payload ("windows" default for payloads that predate the field).
+export function canonicalProposalBytes(proposal, pathMode = "windows") {
+  const normalize = (p) => normalizeCanonicalPath(p, pathMode !== "posix");
+  const paths = sortedDedup((proposal.paths || []).map(normalize));
   const recursive = sortedDedup(
-    (proposal.recursive_paths || []).map(normalizeWindowsPath));
+    (proposal.recursive_paths || []).map(normalize));
   const obj = {
     backups: !!proposal.backups,
     expires_at: proposal.expires_at,

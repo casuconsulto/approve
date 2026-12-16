@@ -37,7 +37,9 @@ is the correct trade for a trust root.
 ## canonical bytes
 
 `assets/canonical.js` mirrors local-agent `grant.go`/`approve.go` exactly
-(sorted keys, every field explicit, windows path normalization, challenge
+(sorted keys, every field explicit, path normalization in the form the
+agent declares in the relay payload — `path_normalization: windows|posix`,
+windows lowercases, posix keeps case — challenge
 = sha256(canonical || nonce || node_id)). `testdata/canonical-fixtures.json`
 is copied from the agent repo; `npm test` proves byte parity against every
 vector. if page and agent ever disagree, approvals fail closed and loud.

@@ -6,7 +6,7 @@
 import {
   RP_ID, ORIGIN, canonicalProposalBytes, denialCanonicalBytes,
   revokeCanonicalBytes, challengeInput, b64urlEncode, b64urlDecode,
-  normalizeEnrollCode, normalizeWindowsPath, rfc3339,
+  normalizeEnrollCode, normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
@@ -107,11 +107,14 @@ async function loadProposal(requestId) {
   if (body.rp_id !== RP_ID || body.origin !== ORIGIN) {
     problems.push("rp/origin mismatch in relay payload");
   }
+  // path normalization form is the agent's declaration, never guessed:
+  // windows agents lowercase canonical paths, posix agents keep case.
+  const pathMode = body.path_normalization === "posix" ? "posix" : "windows";
   let grant = null;
   try { grant = JSON.parse(body.canonical_bytes); }
   catch { problems.push("canonical bytes do not parse"); }
   if (grant) {
-    if (canonicalProposalBytes(grant) !== body.canonical_bytes) {
+    if (canonicalProposalBytes(grant, pathMode) !== body.canonical_bytes) {
       problems.push("page re-canonicalization disagrees with agent bytes");
     }
     if (await sha256hexOfString(body.canonical_bytes) !== body.canonical_hash) {
@@ -130,10 +133,10 @@ async function loadProposal(requestId) {
     return;
   }
   status("");
-  renderProposal(body, grant);
+  renderProposal(body, grant, pathMode);
 }
 
-function renderProposal(payload, grant) {
+function renderProposal(payload, grant, pathMode = "windows") {
   const effectiveTools = grant.tools.length
     ? grant.tools
     : Object.keys(TOOL_VERBS).filter((t) => grant.verbs.includes(TOOL_VERBS[t]));
@@ -267,7 +270,7 @@ function renderProposal(payload, grant) {
     for (const p of state.paths) {
       if (!p.included) continue;
       const sub = p.subfolder.trim().replace(/^\/+|\/+$/g, "");
-      const narrowed = sub ? normalizeWindowsPath(p.orig + "/" + sub) : p.orig;
+      const narrowed = sub ? normalizeCanonicalPath(p.orig + "/" + sub, pathMode !== "posix") : p.orig;
       const inside = narrowed === p.orig
         || narrowed.startsWith(p.orig.endsWith("/") ? p.orig : p.orig + "/");
       if (!inside) errors.push(`subfolder escapes ${p.orig}`);
@@ -294,7 +297,7 @@ function renderProposal(payload, grant) {
 
   const refresh = async () => {
     const { signed, errors } = signedProposal();
-    const canonical = canonicalProposalBytes(signed);
+    const canonical = canonicalProposalBytes(signed, pathMode);
     const narrowed = canonical !== payload.canonical_bytes;
     const hash = await sha256hexOfString(canonical);
     $("#signing-summary").innerHTML = errors.length
@@ -367,7 +370,7 @@ function renderProposal(payload, grant) {
     if (errors.length || expired) return;
     $("#approve-btn").disabled = true;
     try {
-      const canonical = canonicalProposalBytes(signed);
+      const canonical = canonicalProposalBytes(signed, pathMode);
       const challenge = await challengeFor(canonical, nonce, payload.node_id);
       const cred = await getAssertion(challenge);
       const { status: code } = await relayFetch(
