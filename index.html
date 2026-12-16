@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0f0a">
+<meta name="robots" content="noindex, nofollow">
+<title>approve — local-agent phone approval</title>
+<meta name="description" content="passkey approval page for oz's local-agent: approve, narrow, or deny a grant proposal; enroll a key; revoke all grants.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230a0f0a'/%3E%3Crect x='2' y='7' width='12' height='2' fill='%237dff8a'/%3E%3Crect x='7' y='2' width='2' height='12' fill='%23ff5fa2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>approve<span class="glitch" aria-hidden="true">_</span></h1>
+    <p class="sub">local-agent phone approval. the passkey is the credential;
+    this page and the relay are plumbing that can drop a message, never forge one.</p>
+  </header>
+
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <!-- home: enroll by code + revoke all -->
+  <section id="view-home" hidden>
+    <div class="card">
+      <h2>enroll a passkey</h2>
+      <p>start enrollment in the elevated local cli on the laptop
+      (<code>local-agent approve enroll</code>), then type the one-time code it shows.
+      or open the link the cli prints.</p>
+      <label for="home-code">one-time code</label>
+      <input id="home-code" type="text" autocomplete="off" autocapitalize="none"
+             spellcheck="false" placeholder="xxxxx-xxxxx" inputmode="text">
+      <button id="home-enroll-btn" class="primary">find enrollment</button>
+    </div>
+
+    <div class="card danger-zone">
+      <h2>revoke all grants</h2>
+      <p>kills every live grant on the node and cancels any pending request.
+      signed with your passkey; only ever narrows access.</p>
+      <label for="home-node">node id</label>
+      <input id="home-node" type="text" autocomplete="off" autocapitalize="none"
+             spellcheck="false" placeholder="node name">
+      <button id="home-revoke-btn" class="danger">revoke all</button>
+    </div>
+
+    <p class="mut">approving a proposal starts from the link tacitus sends you
+    (<code>?request=…</code>). nothing to approve here without one, on purpose:
+    no chat ask, no proposal.</p>
+  </section>
+
+  <!-- proposal -->
+  <section id="view-request" hidden>
+    <div id="proposal"></div>
+  </section>
+
+  <!-- enrollment -->
+  <section id="view-enroll" hidden>
+    <div id="enrollment"></div>
+  </section>
+
+  <footer>
+    <p class="mut">rp <code>approve.casuconsulto.click</code> · relay
+    <code>mcp.casuconsulto.click</code> (untrusted mailbox) · denial and
+    timeout are denials.</p>
+  </footer>
+</main>
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>
