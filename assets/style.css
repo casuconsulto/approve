@@ -44,7 +44,7 @@ code { color: var(--cyan); word-break: break-all; }
 }
 .card.danger-zone { border-color: #5a2a2a; }
 label { display: block; margin: .75rem 0 .25rem; color: var(--muted); font-size: .9rem; }
-input[type="text"], textarea, select {
+input[type="text"], input[type="password"], textarea, select {
   width: 100%; min-height: 48px; padding: .6rem .7rem;
   background: #060a06; color: var(--text);
   border: 1px solid var(--border); border-radius: 4px;
@@ -108,3 +108,35 @@ footer { margin-top: 2rem; }
 .hash-full { word-break: break-all; }
 dl.scope details { margin-top: .25rem; }
 dl.scope summary { color: var(--muted); font-size: .85rem; cursor: pointer; min-height: 32px; }
+
+/* deck cards: laptop approval queue mirrored on the phone */
+.deck-heading { color: var(--muted); font-size: .95rem; margin: 1rem 0 .5rem; }
+.deck-item {
+  display: block; border: 1px solid var(--border); border-radius: 6px;
+  padding: .8rem 1rem; margin: .5rem 0; background: #060a06;
+  color: var(--text); text-decoration: none;
+}
+a.deck-item:active { border-color: var(--green); }
+.deck-item.resolved { opacity: .65; }
+.deck-item-title { display: block; font-weight: 600; word-break: break-word; }
+.deck-meta { display: block; margin: .35rem 0; }
+.deck-item .countdown, .deck-item .mut { display: block; font-size: .9rem; }
+.chip {
+  display: inline-block; padding: .05rem .5rem; margin: 0 .35rem .25rem 0;
+  border: 1px solid var(--cyan); border-radius: 999px; color: var(--cyan);
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .8rem;
+}
+.chip.paused-badge { border-color: var(--amber); color: var(--amber); }
+.deck-body { white-space: pre-wrap; word-break: break-word; margin: .75rem 0; }
+.deck-back { color: var(--cyan); }
+.deck-field { margin: 1rem 0; }
+.deck-field > label { color: var(--text); font-size: 1rem; }
+.seg { display: flex; gap: .5rem; }
+.seg .seg-btn { flex: 1; width: auto; margin-top: .25rem; min-height: 52px; }
+.seg .seg-btn.selected {
+  border-color: var(--green); background: #14401a; color: #eaffea;
+}
+.seg-small .seg-btn { min-height: 48px; font-size: .95rem; }
+.deck-other { margin-top: .5rem; }
+.deck-other textarea { margin-top: .5rem; }
+.card.deck-resolved { opacity: .8; }

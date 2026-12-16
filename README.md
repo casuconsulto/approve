@@ -46,11 +46,43 @@ signature against the enrolled key before anything issues.
   the page fetches the relay's vapid public key
   (`GET /page/push/vapid-public-key`), subscribes, and posts
   `{code, subscription}` to `/page/push/subscribe`. push payload is
-  `{title, body, url, request_id, expires_at}`; tap focuses an existing
-  approve window or opens the (same-origin-only) url. the notification
-  carries no authority. if the relay has no push yet, the card says
-  "notifications not available yet" and approval is unaffected. ios
-  needs add-to-home-screen before push exists; the card says so.
+  `{title, body, url, request_id, expires_at}`; tap always opens the
+  (same-origin-only) absolute deep link in a fresh window
+  (`clients.openWindow`, never navigate-an-existing-window — ios
+  dropped the `?request=` query that way, dec 16 2026). the
+  notification carries no authority. if the relay has no push yet,
+  the card says "notifications not available yet" and approval is
+  unaffected. ios needs add-to-home-screen before push exists; the
+  card says so.
+- deck cards (phone approvals, dec 16 2026; spec laplaya-remote
+  `docs/phone-approvals.md`) — every casu-deck card parked on the
+  laptop (approval ask/veto, dialogue) is answerable here too;
+  first answer wins, the losing surface names where it came from
+  (phone / desktop / veto window / timeout). `/?deck=<phone_id>`
+  deep-links one card (push tap lands there); the bare page lists
+  pending (soonest expiry first) plus recently resolved. auth is
+  the dashboard passcode against casu-mcp
+  (`mcp.casuconsulto.click/deck-cards/v1`: `POST /auth`,
+  `GET /cards[/<phone_id>]`, `POST /cards/<phone_id>/answer|pause`),
+  which issues a short-lived bearer kept in **sessionStorage, not
+  localStorage**: ios keeps it across app switches within a
+  session, a cold start drops it instead of leaving a standing
+  credential on the device; 401 returns to the login form with
+  the deep link preserved. approval renders yes/no/other with
+  yes-and / no-instead toggle + text; dialogue renders every
+  field type (text/choice/yes-no-other) with required validation
+  mirroring desktop `Dialogue.cs` (`assets/deck.js` pure half,
+  node-tested). countdown renders from `expires_at` saying what
+  silence does (veto auto-approves, ask timeout denies, dialogue
+  timeout reports no answer), paused state shows, other-text
+  focus pauses the daemon timer and blur resumes (debounced,
+  failures non-fatal), expiry disables answering with honest
+  wording, 409 refetches and shows answered-elsewhere/expired.
+  list/detail poll every ~5s while visible (`document.hidden`
+  skips; hiding never pauses), detail stops at resolved. answers
+  echo `card_hash` — bound to the exact card displayed, daemon
+  re-verifies. declarative explain/collect only: nothing here is
+  passkey-signed and no deck answer can mint a grant.
 
 error text distinguishes the three failure families: gone (relay 404 —
 expired / relay restarted / already answered, with the next move named),

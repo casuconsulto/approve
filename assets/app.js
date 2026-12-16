@@ -12,6 +12,7 @@ import {
 import {
   RelayRefusal, relayErrorHtml, ceremonyErrorHtml, normalizeNotifyCode,
 } from "./errors.js";
+import { initDeck } from "./deck.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
 const TOOL_VERBS = {
@@ -29,7 +30,7 @@ function status(html, cls = "") {
   $("#status").innerHTML = html ? `<div class="banner ${cls}">${html}</div>` : "";
 }
 function show(view) {
-  for (const v of ["home", "request", "enroll"]) {
+  for (const v of ["home", "request", "enroll", "deck"]) {
     $("#view-" + v).hidden = v !== view;
   }
 }
@@ -966,6 +967,9 @@ function initNotify(params) {
 
 function renderHome(params) {
   show("home");
+  // deck section: pending + recently resolved laptop cards, or
+  // the passcode login when there is no live session.
+  initDeck({ mode: "home", show, status, esc });
   initNotify(params);
   const saved = (() => {
     try { return localStorage.getItem("approve.node_id") || ""; }
@@ -1028,4 +1032,6 @@ registerServiceWorker(); // doorbell; never blocks or breaks approval
 const params = new URLSearchParams(location.search);
 if (params.get("request")) loadProposal(params.get("request"));
 else if (params.get("enroll")) loadEnrollment(params.get("enroll"));
-else renderHome(params);
+else if (params.get("deck")) {
+  initDeck({ mode: "detail", phoneId: params.get("deck"), show, status, esc });
+} else renderHome(params);

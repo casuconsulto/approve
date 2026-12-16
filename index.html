@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0a0f0a">
 <meta name="robots" content="noindex, nofollow">
 <title>approve — local-agent phone approval</title>
-<meta name="description" content="passkey approval page for oz's local-agent: approve, narrow, or deny a grant proposal; approve or deny a signed self-update; enroll a key; revoke all grants.">
+<meta name="description" content="passkey approval page for oz's local-agent: approve, narrow, or deny a grant proposal; approve or deny a signed self-update; enroll a key; revoke all grants. deck cards parked on the laptop are answerable here too, behind the dashboard passcode.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230a0f0a'/%3E%3Crect x='2' y='7' width='12' height='2' fill='%237dff8a'/%3E%3Crect x='7' y='2' width='2' height='12' fill='%23ff5fa2'/%3E%3C/svg%3E">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
@@ -21,13 +21,19 @@
   <header>
     <h1>approve<span class="glitch" aria-hidden="true">_</span></h1>
     <p class="sub">local-agent phone approval. the passkey is the credential;
-    this page and the relay are plumbing that can drop a message, never forge one.</p>
+    this page and the relay are plumbing that can drop a message, never forge one.
+    deck cards from the laptop land here too — passcode-gated, nothing signed.</p>
   </header>
 
   <div id="status" role="status" aria-live="polite"></div>
 
-  <!-- home: enroll by code + revoke all -->
+  <!-- home: deck cards + enroll by code + revoke all -->
   <section id="view-home" hidden>
+    <div class="card" id="deck-home-card">
+      <h2>deck cards</h2>
+      <div id="deck-home"></div>
+    </div>
+
     <div class="card">
       <h2>enroll a passkey</h2>
       <p>start enrollment in the elevated local cli on the laptop
@@ -67,9 +73,10 @@
       <button id="home-revoke-btn" class="danger">revoke all</button>
     </div>
 
-    <p class="mut">approving a proposal starts from the link tacitus sends you
-    (<code>?request=…</code>). nothing to approve here without one, on purpose:
-    no chat ask, no proposal.</p>
+    <p class="mut">approving a local-agent proposal starts from the link tacitus
+    sends you (<code>?request=…</code>). nothing to sign here without one, on
+    purpose: no chat ask, no proposal. deck cards above are the laptop's
+    approval queue mirrored — answering one signs nothing.</p>
   </section>
 
   <!-- proposal -->
@@ -80,6 +87,11 @@
   <!-- enrollment -->
   <section id="view-enroll" hidden>
     <div id="enrollment"></div>
+  </section>
+
+  <!-- deck card detail (?deck=<phone_id>) -->
+  <section id="view-deck" hidden>
+    <div id="deck"></div>
   </section>
 
   <footer>
