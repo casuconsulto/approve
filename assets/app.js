@@ -8,6 +8,7 @@ import {
   revokeCanonicalBytes, challengeInput, b64urlEncode, b64urlDecode,
   normalizeEnrollCode, normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
+import { RelayRefusal, relayErrorHtml, ceremonyErrorHtml } from "./errors.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
 const TOOL_VERBS = {
@@ -40,10 +41,15 @@ async function challengeFor(canonical, nonceRaw, nodeId) {
   return sha256(challengeInput(canonical, nonceRaw, nodeId));
 }
 async function relayFetch(path, options = {}) {
-  const resp = await fetch(RELAY + path, {
-    ...options,
-    headers: { "content-type": "application/json", ...(options.headers || {}) },
-  });
+  let resp;
+  try {
+    resp = await fetch(RELAY + path, {
+      ...options,
+      headers: { "content-type": "application/json", ...(options.headers || {}) },
+    });
+  } catch {
+    return { status: 0, body: null }; // network failure, see errors.js
+  }
   let body = null;
   try { body = await resp.json(); } catch { /* non-json */ }
   return { status: resp.status, body };
@@ -68,12 +74,9 @@ async function getAssertion(challenge, allowCredentials) {
   if (!cred) throw new Error("no credential returned");
   return cred;
 }
-function ceremonyError(err) {
-  if (err && err.name === "NotAllowedError") {
-    return "passkey ceremony cancelled or timed out — nothing was signed.";
-  }
-  return "passkey ceremony failed: " + esc(err && err.message || err);
-}
+// relay failures arrive as RelayRefusal (already worded); everything
+// else in these catch blocks is the passkey ceremony itself.
+const ceremonyError = ceremonyErrorHtml;
 function rememberNode(nodeId) {
   try { localStorage.setItem("approve.node_id", nodeId); } catch { /* private mode */ }
 }
@@ -95,9 +98,7 @@ async function loadProposal(requestId) {
   const { status: code, body } = await relayFetch(
     "/page/proposals/" + encodeURIComponent(requestId));
   if (code !== 200 || !body) {
-    status("<strong>proposal not found.</strong> it may have expired " +
-      "(proposals live 5 minutes) or already been collected. " +
-      "ask tacitus to propose again, in chat.", "red");
+    status(relayErrorHtml("proposal-load", code === 200 ? 502 : code), "red");
     return;
   }
   rememberNode(body.node_id);
@@ -379,7 +380,7 @@ function renderProposal(payload, grant, pathMode = "windows") {
           kind: "approval", request_id: payload.request_id,
           proposal: signed, assertion: assertionOf(cred),
         }) });
-      if (code !== 200) throw new Error("relay refused the answer (http " + code + ")");
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
       finish("<strong>signed and sent.</strong> the agent verifies the " +
         "signature against the enrolled key and issues exactly this scope, " +
         "or refuses loudly in its audit log. tacitus sees the outcome via " +
@@ -408,7 +409,7 @@ function renderProposal(payload, grant, pathMode = "windows") {
           kind: "denial", request_id: payload.request_id,
           denial_text: text, assertion: assertionOf(cred),
         }) });
-      if (code !== 200) throw new Error("relay refused the answer (http " + code + ")");
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
       finish("<strong>denial signed and sent.</strong> 15-minute cooldown " +
         "before the next proposal. nothing was granted.");
     } catch (err) {
@@ -426,8 +427,7 @@ async function loadEnrollment(enrollmentId, prefilledCode = "") {
   const { status: code, body } = await relayFetch(
     "/page/enrollments/" + encodeURIComponent(enrollmentId));
   if (code !== 200 || !body) {
-    status("<strong>enrollment not found.</strong> ceremonies live 5 minutes; " +
-      "start a fresh one in the elevated local cli.", "red");
+    status(relayErrorHtml("enrollment-load", code === 200 ? 502 : code), "red");
     return;
   }
   if (body.rp_id !== RP_ID || body.origin !== ORIGIN) {
@@ -531,7 +531,7 @@ function renderEnrollment(payload, prefilledCode) {
           },
           test_assertion: assertionOf(test),
         }) });
-      if (code2 !== 200) throw new Error("relay refused the submission (http " + code2 + ")");
+      if (code2 !== 200) throw new RelayRefusal(relayErrorHtml("enrollment-answer", code2));
       clearInterval(timer);
       $("#enrollment").innerHTML = "";
       status("<strong>registered and test-signed.</strong> the key cannot " +
@@ -564,9 +564,7 @@ function renderHome(params) {
     const { status: httpCode, body } = await relayFetch(
       "/page/enrollments/by-code/" + hash);
     if (httpCode !== 200 || !body) {
-      status("<strong>no open enrollment for that code.</strong> ceremonies " +
-        "live 5 minutes and start in the elevated local cli " +
-        "(<code>local-agent approve enroll</code>).", "red");
+      status(relayErrorHtml("enrollment-lookup", httpCode === 200 ? 502 : httpCode), "red");
       return;
     }
     loadEnrollment(body.enrollment_id, $("#home-code").value);
@@ -592,7 +590,7 @@ function renderHome(params) {
           },
         }),
       });
-      if (httpCode !== 200) throw new Error("relay refused (http " + httpCode + ")");
+      if (httpCode !== 200) throw new RelayRefusal(relayErrorHtml("revocation", httpCode));
       rememberNode(nodeId);
       status("<strong>revoke-all signed and sent</strong> for node " +
         esc(nodeId) + ". the agent picks it up on its next poll cycle " +
