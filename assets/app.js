@@ -8,7 +8,9 @@ import {
   revokeCanonicalBytes, challengeInput, b64urlEncode, b64urlDecode,
   normalizeEnrollCode, normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
-import { RelayRefusal, relayErrorHtml, ceremonyErrorHtml } from "./errors.js";
+import {
+  RelayRefusal, relayErrorHtml, ceremonyErrorHtml, normalizeNotifyCode,
+} from "./errors.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
 const TOOL_VERBS = {
@@ -546,10 +548,189 @@ function renderEnrollment(payload, prefilledCode) {
   });
 }
 
+
+// --- notifications: the doorbell (phase 2b.1 slice C) -------------------
+//
+// push tells oz a proposal exists and opens it on tap; it carries no
+// authority. subscribing needs a one-time code from the local cli
+// (`local-agent approve notify-code`) so the relay only rings devices
+// oz enrolled at the machine. every failure here leaves the approval
+// flow untouched — worst case tacitus keeps sending links in chat.
+
+function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return Promise.resolve(null);
+  return navigator.serviceWorker.register("/sw.js", { scope: "/" })
+    .catch(() => null); // doorbell failure must never break approval
+}
+
+async function fetchVapidKey() {
+  const { status: code, body } = await relayFetch("/page/push/vapid-public-key");
+  if (code === 200 && body && typeof body.public_key === "string") {
+    const raw = b64urlDecode(body.public_key);
+    // uncompressed p-256 point: 65 bytes, 0x04 prefix. anything else
+    // is a relay bug; subscribing with it would fail cryptically.
+    if (raw.length === 65 && raw[0] === 4) return { key: raw };
+    return { malformed: true };
+  }
+  return { errorStatus: code === 200 ? 502 : code };
+}
+
+function initNotify(params) {
+  const card = $("#notify-card");
+  const btn = $("#notify-btn");
+  const input = $("#notify-code");
+  const say = (html, cls = "") => {
+    $("#notify-status").innerHTML =
+      html ? `<div class="banner ${cls}">${html}</div>` : "";
+  };
+  if (params.get("notify") === "1") {
+    card.classList.add("highlight");
+    card.scrollIntoView({ block: "start" });
+  }
+
+  const standalone = window.matchMedia("(display-mode: standalone)").matches
+    || navigator.standalone === true;
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const supported = "serviceWorker" in navigator
+    && "PushManager" in window && "Notification" in window;
+  if (!supported) {
+    btn.disabled = true; input.disabled = true;
+    say(ios && !standalone
+      ? "<strong>add this page to your home screen first.</strong> ios " +
+        "only allows push for installed web apps: tap share, then " +
+        "“add to home screen”, open approve from its icon, and enable " +
+        "notifications there. approving from the browser tab still works."
+      : "<strong>this browser can't do web push.</strong> no service " +
+        "worker / push manager here, so no doorbell. approving proposals " +
+        "from chat links still works.", "red");
+    return;
+  }
+  if (Notification.permission === "denied") {
+    btn.disabled = true; input.disabled = true;
+    say("<strong>notifications are blocked for this site.</strong> the " +
+      "browser won't ask again from here — unblock notifications for " +
+      "approve.casuconsulto.click in browser/site settings, then reload. " +
+      "approving proposals is unaffected.", "red");
+    return;
+  }
+
+  let vapid = null; // {key} once fetched; refetched on click if missing
+  (async () => {
+    const [reg, fetched] = await Promise.all([
+      registerServiceWorker(), fetchVapidKey(),
+    ]);
+    if (fetched.malformed) {
+      btn.disabled = true; input.disabled = true;
+      say("<strong>notifications not available yet.</strong> the relay " +
+        "sent a malformed push key. tell tacitus; approving proposals " +
+        "is unaffected.", "red");
+      return;
+    }
+    if (fetched.errorStatus && fetched.errorStatus !== 0) {
+      // relay push slice not landed (404) or relay error: say so and
+      // stop, rather than letting oz burn a code on a dead endpoint.
+      btn.disabled = true; input.disabled = true;
+      say(relayErrorHtml("notify-vapid", fetched.errorStatus), "red");
+      return;
+    }
+    if (fetched.key) vapid = fetched;
+    else say(relayErrorHtml("notify-vapid", 0), "red"); // retry on tap
+    const existing = reg
+      ? await reg.pushManager.getSubscription().catch(() => null)
+      : null;
+    if (existing && vapid) {
+      btn.textContent = "re-register notifications";
+      say("<strong>this device is already subscribed.</strong> the " +
+        "doorbell should ring on the next proposal. entering a fresh " +
+        "code and tapping re-registers it with the relay (do this if " +
+        "the relay restarted or pushes stopped).", "ok");
+    }
+  })();
+
+  btn.addEventListener("click", async () => {
+    const code = normalizeNotifyCode(input.value);
+    if (!code) {
+      say("enter the one-time code from " +
+        "<code>local-agent approve notify-code</code> first.", "red");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        say("<strong>notification permission not granted.</strong> " +
+          "without it there is no doorbell; approving proposals from " +
+          "chat links still works. tap again to be asked again, or " +
+          "check site settings if the browser stopped asking.", "red");
+        return;
+      }
+      if (!vapid) {
+        const fetched = await fetchVapidKey();
+        if (!fetched.key) {
+          say(fetched.malformed
+            ? "<strong>notifications not available yet.</strong> the " +
+              "relay sent a malformed push key. tell tacitus."
+            : relayErrorHtml("notify-vapid", fetched.errorStatus), "red");
+          return;
+        }
+        vapid = fetched;
+      }
+      const reg = await registerServiceWorker()
+        || await navigator.serviceWorker.ready;
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        try {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true, applicationServerKey: vapid.key,
+          });
+        } catch (err) {
+          // an existing subscription under a rotated vapid key blocks
+          // subscribing; drop it and retry once with the current key.
+          const stale = await reg.pushManager.getSubscription();
+          if (err.name !== "InvalidStateError" || !stale) throw err;
+          await stale.unsubscribe();
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true, applicationServerKey: vapid.key,
+          });
+        }
+      }
+      const json = sub.toJSON();
+      const { status: httpCode } = await relayFetch("/page/push/subscribe", {
+        method: "POST",
+        body: JSON.stringify({
+          code,
+          subscription: {
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          },
+        }),
+      });
+      if (httpCode !== 200) {
+        say(relayErrorHtml("notify-subscribe", httpCode), "red");
+        return;
+      }
+      input.value = "";
+      btn.textContent = "re-register notifications";
+      say("<strong>doorbell on.</strong> this device gets a push when " +
+        "tacitus proposes a grant; tapping it opens the proposal here. " +
+        "the notification approves nothing — your passkey still decides, " +
+        "and ignoring it still denies by timeout.", "ok");
+    } catch (err) {
+      say("<strong>couldn't enable notifications:</strong> " +
+        esc((err && err.message) || err) +
+        ". approving proposals is unaffected.", "red");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 // --- home: enroll by code, revoke all ------------------------------------
 
 function renderHome(params) {
   show("home");
+  initNotify(params);
   const saved = (() => {
     try { return localStorage.getItem("approve.node_id") || ""; }
     catch { return ""; }
@@ -607,6 +788,7 @@ function renderHome(params) {
 
 // --- boot ------------------------------------------------------------------
 
+registerServiceWorker(); // doorbell; never blocks or breaks approval
 const params = new URLSearchParams(location.search);
 if (params.get("request")) loadProposal(params.get("request"));
 else if (params.get("enroll")) loadEnrollment(params.get("enroll"));

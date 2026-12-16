@@ -100,3 +100,6 @@ legend { color: var(--muted); padding: 0 .4rem; font-size: .9rem; }
   margin: 1rem 0; font-size: .95rem; background: #060a06;
 }
 footer { margin-top: 2rem; }
+#notify-status:empty { display: none; }
+#notify-status .banner { margin: .5rem 0; }
+.card.highlight { border-color: var(--pink); }

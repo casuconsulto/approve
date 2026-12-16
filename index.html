@@ -8,6 +8,12 @@
 <title>approve — local-agent phone approval</title>
 <meta name="description" content="passkey approval page for oz's local-agent: approve, narrow, or deny a grant proposal; enroll a key; revoke all grants.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230a0f0a'/%3E%3Crect x='2' y='7' width='12' height='2' fill='%237dff8a'/%3E%3Crect x='7' y='2' width='2' height='12' fill='%23ff5fa2'/%3E%3C/svg%3E">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="approve">
 <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body>
@@ -31,6 +37,24 @@
       <input id="home-code" type="text" autocomplete="off" autocapitalize="none"
              spellcheck="false" placeholder="xxxxx-xxxxx" inputmode="text">
       <button id="home-enroll-btn" class="primary">find enrollment</button>
+    </div>
+
+    <div class="card" id="notify-card">
+      <h2>enable notifications</h2>
+      <p>a doorbell, nothing more: when tacitus proposes a grant, this
+      device gets a push and tapping it opens the proposal here. the
+      notification carries no authority — approving still takes your
+      passkey, and ignoring it still denies by timeout.</p>
+      <div id="notify-status" role="status" aria-live="polite"></div>
+      <label for="notify-code">one-time code</label>
+      <input id="notify-code" type="text" autocomplete="off"
+             autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx"
+             inputmode="text">
+      <button id="notify-btn" class="primary">enable notifications</button>
+      <p class="mut">get a code from the local cli on the laptop:
+      <code>local-agent approve notify-code</code>. the code is what ties
+      this device's subscription to your node; without it the relay
+      won't accept the subscription.</p>
     </div>
 
     <div class="card danger-zone">
