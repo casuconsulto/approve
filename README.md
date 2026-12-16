@@ -20,6 +20,15 @@ signature against the enrolled key before anything issues.
   narrowing re-canonicalizes and signs the narrowed bytes. widening is not
   offered. deny takes optional signed text; denial starts the agent-side
   cooldown. proposals live 5 minutes; timeout is a denial.
+  signed self-update proposals (phase 2b.2) ride the same link: kind is
+  read from the canonical bytes (`action: "update"`), never the summary
+  hint, and a hint contradicting the bytes refuses. rendered exact (no
+  narrowing) with destructive styling — approving is code execution —
+  version/current, url, changelog, zip/exe sha256 (truncated, full under
+  a disclosure), and a red rollback/downgrade banner when `rollback` is
+  set or the version is not newer than the running one. approve signs
+  the update bytes and posts `{kind: "approval", update, assertion}`;
+  deny signs the same denial kind as grants.
 - `/?enroll=<id>` or bare page + one-time code — passkey registration
   ceremony started in the elevated local cli. code checked against the
   ceremony hash page-side, register (rpId `approve.casuconsulto.click`,
@@ -63,6 +72,10 @@ windows lowercases, posix keeps case — challenge
 = sha256(canonical || nonce || node_id)). `testdata/canonical-fixtures.json`
 is copied from the agent repo; `npm test` proves byte parity against every
 vector. if page and agent ever disagree, approvals fail closed and loud.
+update bytes (`canonicalUpdateBytes`) are the 2b.2 shared contract:
+compact json, sorted keys, fields action/changelog/current_version/
+exe_sha256/expires_at/id/issued_at/issued_by/node_id/rollback/url/
+version/zip_sha256, pinned by an exact-string fixture test.
 
 ## deploy
 
