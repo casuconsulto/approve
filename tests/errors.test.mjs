@@ -105,3 +105,18 @@ test("notify code normalization matches enrollment code normalization", () => {
   assert.equal(normalizeNotifyCode("abcde fghjk"), "abcdefghjk");
   assert.equal(normalizeNotifyCode(""), "");
 });
+
+test("update proposals get the same families, worded as updates", () => {
+  for (const kind of ["update-load", "update-answer"]) {
+    for (const status of [0, 400, 404, 500]) {
+      const html = relayErrorHtml(kind, status);
+      assert.ok(!html.includes("relay refused"), `${kind} ${status}`);
+      assert.ok(!html.includes("nothing was granted"), `${kind} ${status}: ${html}`);
+    }
+    assert.match(relayErrorHtml(kind, 0), /couldn't reach the relay/);
+  }
+  assert.match(relayErrorHtml("update-load", 404), /expired/);
+  assert.match(relayErrorHtml("update-load", 404), /relay restarted/);
+  assert.match(relayErrorHtml("update-answer", 404), /nothing was updated/);
+  assert.match(relayErrorHtml("update-answer", 502), /isn't expiry/);
+});

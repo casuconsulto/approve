@@ -46,7 +46,8 @@ const relayError = (status, consequence) =>
   `for a reason that isn't expiry, so this may work on retry. ` +
   `${consequence} if it keeps happening, tell tacitus the http code.`;
 
-// kind: proposal-load | proposal-answer | enrollment-load |
+// kind: proposal-load | proposal-answer | update-load |
+//       update-answer | enrollment-load |
 //       enrollment-answer | enrollment-lookup | revocation |
 //       notify-vapid | notify-subscribe
 // status: http status, 0 for network failure. returns banner html.
@@ -58,6 +59,11 @@ export function relayErrorHtml(kind, status) {
       case "proposal-answer":
         return unreachable("your signed answer was not stored and " +
           "nothing was granted by it; tap again while the proposal lives.");
+      case "update-load":
+        return unreachable("the update proposal may still be live; reload to retry.");
+      case "update-answer":
+        return unreachable("your signed answer was not stored and " +
+          "nothing was updated by it; tap again while the proposal lives.");
       case "enrollment-load":
         return unreachable("the ceremony may still be live; reload to retry.");
       case "enrollment-answer":
@@ -88,6 +94,16 @@ export function relayErrorHtml(kind, status) {
           `collected before your answer landed — the signature had ` +
           `nowhere to go and nothing was granted by it. re-ask tacitus ` +
           `in chat for a fresh proposal.`;
+      case "update-load":
+        return gone("that update proposal",
+          "proposals live 5 minutes. nothing to sign here — re-ask " +
+          "tacitus in chat for a fresh update proposal.");
+      case "update-answer":
+        return `<strong>signed, but the update proposal is gone.</strong> it ` +
+          `expired, the relay restarted, or it was already answered and ` +
+          `collected before your answer landed — the signature had ` +
+          `nowhere to go and nothing was updated by it. re-ask tacitus ` +
+          `in chat for a fresh update proposal.`;
       case "enrollment-load":
         return gone("that enrollment ceremony",
           "ceremonies live 5 minutes. start a fresh one in the elevated " +
@@ -131,6 +147,11 @@ export function relayErrorHtml(kind, status) {
     case "proposal-answer":
       return relayError(status, "your signed answer was not stored and " +
         "nothing was granted by it.");
+    case "update-load":
+      return relayError(status, "the update proposal may still be live; reload to retry.");
+    case "update-answer":
+      return relayError(status, "your signed answer was not stored and " +
+        "nothing was updated by it.");
     case "enrollment-load":
       return relayError(status, "the ceremony may still be live; reload to retry.");
     case "enrollment-answer":
