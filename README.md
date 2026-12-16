@@ -28,6 +28,26 @@ signature against the enrolled key before anything issues.
   in the local cli — that local step is the trust root.
 - bare page — revoke all grants for a node: page-generated nonce, signed
   revoke-all, posted to the relay. only ever narrows access.
+- bare page / `/?notify=1` — enable notifications (phase 2b.1 slice C).
+  installable pwa (`manifest.webmanifest`, standalone, icons from
+  `tools/make-icons.py`); `sw.js` is a push doorbell only — no fetch
+  handler, no caches, so the page oz signs from is always the deployed
+  bytes, never a stale copy. subscribing takes a one-time code from
+  `local-agent approve notify-code` (normalized like enrollment codes);
+  the page fetches the relay's vapid public key
+  (`GET /page/push/vapid-public-key`), subscribes, and posts
+  `{code, subscription}` to `/page/push/subscribe`. push payload is
+  `{title, body, url, request_id, expires_at}`; tap focuses an existing
+  approve window or opens the (same-origin-only) url. the notification
+  carries no authority. if the relay has no push yet, the card says
+  "notifications not available yet" and approval is unaffected. ios
+  needs add-to-home-screen before push exists; the card says so.
+
+error text distinguishes the three failure families: gone (relay 404 —
+expired / relay restarted / already answered, with the next move named),
+relay error or unreachable (retry may work), and passkey ceremony
+failure (phone-side, relay never saw anything). `assets/errors.js` owns
+the wording; tests pin it.
 
 rpId is `approve.casuconsulto.click`, deliberately not the apex: only this
 exact host can ever invoke these credentials. origin is checked
@@ -46,9 +66,10 @@ vector. if page and agent ever disagree, approvals fail closed and loud.
 
 ## deploy
 
-static: `index.html` + `assets/`. vercel project `approve`, prod domain
-approve.casuconsulto.click. deploy from a clean copy (index.html + assets/
-+ .vercel/ only, never .harness):
+static: `index.html` + `assets/` + `manifest.webmanifest` + `sw.js` +
+`icons/`. vercel project `approve`, prod domain
+approve.casuconsulto.click. deploy from a clean copy (those files +
+.vercel/ linkage only, never .harness/tests/tools):
 
 ```
 ~/workspace/vercel-cli/node_modules/.bin/vercel deploy --prod --yes --scope ozmos
