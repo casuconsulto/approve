@@ -35,20 +35,12 @@ self.addEventListener("notificationclick", (event) => {
     event.notification.data && event.notification.data.url,
     self.location.origin);
   const absolute = new URL(target, self.location.origin).href;
-  event.waitUntil((async () => {
-    const windows = await self.clients.matchAll({
-      type: "window", includeUncontrolled: true,
-    });
-    for (const client of windows) {
-      if (new URL(client.url).origin !== self.location.origin) continue;
-      // focus the existing approve window and point it at the
-      // proposal; navigate can refuse (uncontrolled client), then
-      // focusing alone still beats opening a second window.
-      try { await client.navigate(absolute); } catch { /* focus only */ }
-      return client.focus();
-    }
-    return self.clients.openWindow(absolute);
-  })());
+  // always a fresh window with the absolute deep link, never
+  // navigate an existing one: ios dropped the ?request= query
+  // that way (dec 16 2026), landing oz on the bare page with the
+  // proposal nowhere in sight. a second approve window is cheap;
+  // a silently lost deep link is a missed approval.
+  event.waitUntil(self.clients.openWindow(absolute));
 });
 
 // if the push service rotates the subscription, re-subscribe with the

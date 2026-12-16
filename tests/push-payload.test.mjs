@@ -73,3 +73,38 @@ test("wrong-typed fields fall back instead of breaking the bell", () => {
   assert.equal(p.requestId, null);
   assert.equal(p.expired, false);
 });
+
+test("deck payload: ?deck= deep link kept verbatim, same-origin only", () => {
+  const p = parsePushPayload(JSON.stringify({
+    title: "deck card waiting",
+    body: "mcp request: hub-update — veto window 120s",
+    url: "https://approve.casuconsulto.click/?deck=9f2ac41bd8074e55a1c0d3e6f708192a",
+    request_id: "9f2ac41bd8074e55a1c0d3e6f708192a",
+    expires_at: "2026-12-16T08:02:00Z",
+  }), ORIGIN, NOW);
+  assert.equal(p.url, "/?deck=9f2ac41bd8074e55a1c0d3e6f708192a");
+  assert.equal(p.title, "deck card waiting");
+  assert.equal(p.expired, false);
+  assert.equal(safeUrl("/?deck=abc123", ORIGIN), "/?deck=abc123");
+  assert.equal(safeUrl("https://evil.example/?deck=abc123", ORIGIN), "/");
+});
+
+test("deck payload without title/body gets deck wording, not passkey wording", () => {
+  const p = parsePushPayload(JSON.stringify({ url: "/?deck=abc123" }), ORIGIN, NOW);
+  assert.equal(p.title, "deck card waiting");
+  assert.match(p.body, /first answer wins/);
+  assert.doesNotMatch(p.body, /passkey/);
+});
+
+test("expired deck doorbell keeps relay summary (veto lapse auto-approves)", () => {
+  const p = parsePushPayload(JSON.stringify({
+    title: "deck card waiting",
+    body: "mcp request: hub-update — veto window 120s",
+    url: "/?deck=abc123",
+    expires_at: "2026-12-16T07:59:00Z",
+  }), ORIGIN, NOW);
+  assert.equal(p.expired, true);
+  assert.equal(p.title, "deck card waiting");
+  assert.doesNotMatch(p.body, /nothing was granted/);
+  assert.equal(p.url, "/?deck=abc123"); // tap lands on the card's truth
+});
