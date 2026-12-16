@@ -4,7 +4,8 @@
 // button. narrowing re-canonicalizes and signs the narrowed bytes;
 // widening is not offered and the agent refuses it regardless.
 import {
-  RP_ID, ORIGIN, canonicalProposalBytes, denialCanonicalBytes,
+  RP_ID, ORIGIN, canonicalProposalBytes, canonicalUpdateBytes,
+  isDowngradeOrSame, denialCanonicalBytes,
   revokeCanonicalBytes, challengeInput, b64urlEncode, b64urlDecode,
   normalizeEnrollCode, normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
@@ -113,11 +114,40 @@ async function loadProposal(requestId) {
   // path normalization form is the agent's declaration, never guessed:
   // windows agents lowercase canonical paths, posix agents keep case.
   const pathMode = body.path_normalization === "posix" ? "posix" : "windows";
-  let grant = null;
-  try { grant = JSON.parse(body.canonical_bytes); }
+  let parsed = null;
+  try { parsed = JSON.parse(body.canonical_bytes); }
   catch { problems.push("canonical bytes do not parse"); }
-  if (grant) {
-    if (canonicalProposalBytes(grant, pathMode) !== body.canonical_bytes) {
+  if (parsed !== null
+      && (typeof parsed !== "object" || Array.isArray(parsed))) {
+    problems.push("canonical bytes are not a proposal object");
+    parsed = null;
+  }
+  // kind comes from the canonical bytes themselves (action field),
+  // never from the summary: the summary is only a hint for the
+  // doorbell, and a hint that contradicts the bytes is a refusal,
+  // not a rendering choice. grants carry no action field; updates
+  // carry action="update". anything else is not signable here.
+  const summaryKind = body.proposal && typeof body.proposal === "object"
+    ? body.proposal.kind : undefined;
+  if (summaryKind !== undefined
+      && summaryKind !== "grant" && summaryKind !== "update") {
+    problems.push("unknown proposal kind in relay payload");
+  }
+  const isUpdate = !!parsed && parsed.action === "update";
+  if (parsed && parsed.action !== undefined && !isUpdate) {
+    problems.push("canonical action is not a proposal kind this page signs");
+  }
+  if (summaryKind === "update" && parsed && !isUpdate) {
+    problems.push("summary says update but canonical bytes are not an update");
+  }
+  if (summaryKind === "grant" && isUpdate) {
+    problems.push("summary says grant but canonical bytes are an update");
+  }
+  if (parsed) {
+    const recanonicalized = isUpdate
+      ? canonicalUpdateBytes(parsed)
+      : canonicalProposalBytes(parsed, pathMode);
+    if (recanonicalized !== body.canonical_bytes) {
       problems.push("page re-canonicalization disagrees with agent bytes");
     }
     if (await sha256hexOfString(body.canonical_bytes) !== body.canonical_hash) {
@@ -128,6 +158,7 @@ async function loadProposal(requestId) {
     if (b64urlEncode(challenge) !== body.challenge_b64url) {
       problems.push("challenge mismatch");
     }
+    if (isUpdate) validateUpdateFields(parsed, body, problems);
   }
   if (problems.length) {
     status("<strong>refusing to render for signing:</strong> " +
@@ -136,7 +167,207 @@ async function loadProposal(requestId) {
     return;
   }
   status("");
-  renderProposal(body, grant, pathMode);
+  if (isUpdate) renderUpdateProposal(body, parsed);
+  else renderProposal(body, parsed, pathMode);
+}
+
+// field-shape gate for update bytes, on top of the byte-exact
+// cross-checks: a well-signed shape oz cannot read (non-https url,
+// truncated hash, another node) must refuse before buttons, not
+// render as a plausible update.
+function validateUpdateFields(update, payload, problems) {
+  const strings = ["current_version", "exe_sha256", "expires_at", "id",
+    "issued_at", "issued_by", "node_id", "url", "version", "zip_sha256"];
+  for (const field of strings) {
+    if (typeof update[field] !== "string" || !update[field]) {
+      problems.push(`update field ${field} missing`);
+    }
+  }
+  if (typeof update.changelog !== "string") {
+    problems.push("update field changelog missing");
+  }
+  if (typeof update.rollback !== "boolean") {
+    problems.push("update field rollback is not a boolean");
+  }
+  for (const field of ["zip_sha256", "exe_sha256"]) {
+    if (typeof update[field] === "string"
+        && !/^[0-9a-fA-F]{64}$/.test(update[field])) {
+      problems.push(`update field ${field} is not a sha256`);
+    }
+  }
+  if (typeof update.url === "string" && !update.url.startsWith("https://")) {
+    problems.push("update url is not https");
+  }
+  if (update.issued_by !== "oz-phone-passkey") {
+    problems.push("update issued_by is not oz-phone-passkey");
+  }
+  if (update.node_id !== payload.node_id) {
+    problems.push("update node_id does not match relay payload node");
+  }
+  for (const field of ["issued_at", "expires_at"]) {
+    if (typeof update[field] === "string"
+        && Number.isNaN(Date.parse(update[field]))) {
+      problems.push(`update field ${field} is not a time`);
+    }
+  }
+}
+
+function hashCell(hash) {
+  const short = hash.slice(0, 16) + "…" + hash.slice(-8);
+  return `<span class="mono">${esc(short)}</span>
+    <details><summary>full hash</summary>
+    <span class="mono hash-full">${esc(hash)}</span></details>`;
+}
+
+// signed self-update (phase 2b.2): rendered from the canonical bytes
+// only, no narrowing (an update is exact or refused), destructive
+// styling throughout because approving is code execution on the node.
+function renderUpdateProposal(payload, update) {
+  const downgrade = update.rollback
+    || isDowngradeOrSame(update.version, update.current_version);
+
+  $("#proposal").innerHTML = `
+    ${payload.answered ? `<div class="banner">this proposal already has an
+      answer in the mailbox. answering again replaces it until the agent
+      collects it; the agent burns the nonce on whatever it processes.</div>` : ""}
+    <div class="banner red"><strong>self-update: code execution.</strong>
+      approving installs and runs a new local-agent binary on
+      ${esc(payload.node_id)}. this is not a file grant — read the
+      version, url, and changelog before you tap anything.</div>
+    ${downgrade ? `<div class="banner red"><strong>rollback / downgrade.</strong>
+      ${update.rollback ? "the signed proposal flags this as a rollback. " : ""}
+      ${isDowngradeOrSame(update.version, update.current_version)
+        ? `v${esc(update.version)} is not newer than the running
+           v${esc(update.current_version)}. ` : ""}
+      older code may re-open fixed holes; approve only if that is the point.</div>` : ""}
+    <div class="card danger-zone">
+      <h2>update proposal</h2>
+      <dl class="scope">
+        <dt>version</dt>
+        <dd class="reason mono">v${esc(update.current_version)}
+          → v${esc(update.version)}</dd>
+        <dt>changelog</dt>
+        <dd class="changelog">${esc(update.changelog) || "(none)"}</dd>
+        <dt>node</dt><dd class="mono">${esc(payload.node_id)}</dd>
+        <dt>download url</dt>
+        <dd class="mono hash-full">${esc(update.url)}</dd>
+        <dt>zip sha256</dt><dd>${hashCell(update.zip_sha256)}</dd>
+        <dt>exe sha256</dt><dd>${hashCell(update.exe_sha256)}</dd>
+        <dt>rollback</dt><dd>${update.rollback ? "yes — downgrade" : "no"}</dd>
+        <dt>issued</dt><dd>${esc(fmtTime(update.issued_at))}</dd>
+        <dt>update expires</dt><dd>${esc(fmtTime(update.expires_at))}</dd>
+        <dt>proposal expires (answer by)</dt>
+        <dd>${esc(fmtTime(payload.expires_at))}
+          · <span class="countdown" id="countdown"></span></dd>
+        <dt>update id</dt><dd class="mono">${esc(update.id)}</dd>
+        <dt>canonical hash</dt>
+        <dd class="mono">${esc(payload.canonical_hash.slice(0, 16))}…</dd>
+      </dl>
+    </div>
+
+    <div class="signing">you are signing <strong>exactly this update</strong>:
+      v${esc(update.current_version)} → v${esc(update.version)} from the url
+      above, zip <span class="mono">${esc(update.zip_sha256.slice(0, 16))}…</span>,
+      exe <span class="mono">${esc(update.exe_sha256.slice(0, 16))}…</span>.
+      no narrowing: a different version, url, or hash needs a fresh proposal.</div>
+    <button id="approve-btn" class="danger">${downgrade
+      ? "approve rollback/downgrade with passkey"
+      : "approve update with passkey"}</button>
+
+    <div class="card">
+      <h2>deny</h2>
+      <label for="denial-text">why (optional, signed with the denial)</label>
+      <textarea id="denial-text" maxlength="512"
+        placeholder="not now — ask after iop"></textarea>
+      <button id="deny-btn" class="deny">deny with passkey</button>
+      <p class="mut">a signed denial tells the agent no, in writing.
+      silence also denies: the proposal expires on its own and the
+      running version stays.</p>
+    </div>`;
+
+  let expired = false;
+  const deadline = new Date(payload.expires_at).getTime();
+  const tick = () => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    const el = $("#countdown");
+    if (el) el.textContent = left > 0
+      ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`
+      : "expired";
+    if (left <= 0 && !expired) {
+      expired = true;
+      $("#approve-btn").disabled = true;
+      $("#deny-btn").disabled = true;
+      status("<strong>proposal expired.</strong> nothing signed; " +
+        "ask tacitus to propose again.", "red");
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  const nonce = b64urlDecode(payload.nonce_b64url);
+  const finish = (html) => {
+    clearInterval(timer);
+    $("#proposal").innerHTML = "";
+    status(html, "ok");
+  };
+
+  $("#approve-btn").addEventListener("click", async () => {
+    if (expired) return;
+    // kind-confusion guard at the tap, not just at render: this
+    // button only ever signs bytes whose action is "update", and
+    // only the exact bytes that were cross-checked and rendered.
+    if (update.action !== "update"
+        || canonicalUpdateBytes(update) !== payload.canonical_bytes) {
+      status("<strong>refusing to sign:</strong> update bytes changed " +
+        "under the page. nothing signed; reload the proposal.", "red");
+      return;
+    }
+    $("#approve-btn").disabled = true;
+    try {
+      const challenge = await challengeFor(
+        payload.canonical_bytes, nonce, payload.node_id);
+      const cred = await getAssertion(challenge);
+      const { status: code } = await relayFetch(
+        "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
+        { method: "POST", body: JSON.stringify({
+          kind: "approval", request_id: payload.request_id,
+          update, assertion: assertionOf(cred),
+        }) });
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("update-answer", code));
+      finish("<strong>update signed and sent.</strong> the agent verifies " +
+        "the signature and both hashes before installing exactly " +
+        "v" + esc(update.version) + ", or refuses loudly in its audit log.");
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      $("#approve-btn").disabled = false;
+    }
+  });
+
+  $("#deny-btn").addEventListener("click", async () => {
+    if (expired) return;
+    const text = $("#denial-text").value.trim();
+    if (text.length > 512 || /[\u2028\u2029]/.test(text)) {
+      status("denial text too long or contains a line-separator character.", "red");
+      return;
+    }
+    $("#deny-btn").disabled = true;
+    try {
+      const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
+      const challenge = await challengeFor(canonical, nonce, payload.node_id);
+      const cred = await getAssertion(challenge);
+      const { status: code } = await relayFetch(
+        "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
+        { method: "POST", body: JSON.stringify({
+          kind: "denial", request_id: payload.request_id,
+          denial_text: text, assertion: assertionOf(cred),
+        }) });
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("update-answer", code));
+      finish("<strong>denial signed and sent.</strong> nothing was " +
+        "updated; the running version stays.");
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      $("#deny-btn").disabled = false;
+    }
+  });
 }
 
 function renderProposal(payload, grant, pathMode = "windows") {
@@ -371,6 +602,11 @@ function renderProposal(payload, grant, pathMode = "windows") {
   $("#approve-btn").addEventListener("click", async () => {
     const { signed, errors } = signedProposal();
     if (errors.length || expired) return;
+    if (grant.action !== undefined) {
+      status("<strong>refusing to sign:</strong> grant bytes carry an " +
+        "action field. nothing signed; reload the proposal.", "red");
+      return;
+    }
     $("#approve-btn").disabled = true;
     try {
       const canonical = canonicalProposalBytes(signed, pathMode);
