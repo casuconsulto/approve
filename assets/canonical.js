@@ -111,6 +111,76 @@ export function canonicalProposalBytes(proposal, pathMode = "windows") {
   return JSON.stringify(obj);
 }
 
+// canonical update bytes (phase 2b.2 signed self-update): compact
+// json, sorted keys, no html escaping (JSON.stringify semantics),
+// every field explicit. action is forced to "update" here, never
+// copied from input: if the agent's bytes carried any other action,
+// re-canonicalization disagrees and the page refuses — a grant can
+// never be signed as an update or vice versa. field set is the
+// shared contract with the agent's update producer; do not add,
+// drop, or rename fields without changing both sides.
+export function canonicalUpdateBytes(update) {
+  const obj = {
+    action: "update",
+    changelog: update.changelog,
+    current_version: update.current_version,
+    exe_sha256: update.exe_sha256,
+    expires_at: update.expires_at,
+    id: update.id,
+    issued_at: update.issued_at,
+    issued_by: update.issued_by,
+    node_id: update.node_id,
+    rollback: !!update.rollback,
+    url: update.url,
+    version: update.version,
+    zip_sha256: update.zip_sha256,
+  };
+  // keys above are already in sorted order.
+  return JSON.stringify(obj);
+}
+
+// version ordering for the rollback/downgrade warning: dotted
+// numerics compare numerically (0.3.10 > 0.3.9), a leading v is
+// ignored, and the suffix after "-" breaks numeric ties
+// lexicographically (0.3.3-phase2b2 > 0.3.3-phase2b1). unparseable
+// versions compare as plain strings so equal strings still read as
+// "not newer". returns <0, 0, >0 like a comparator.
+export function compareVersions(a, b) {
+  const parse = (v) => {
+    const text = String(v).trim().replace(/^v/i, "");
+    const dash = text.indexOf("-");
+    const core = dash === -1 ? text : text.slice(0, dash);
+    const suffix = dash === -1 ? "" : text.slice(dash + 1);
+    const parts = core.split(".");
+    if (!parts.every((part) => /^\d+$/.test(part))) return null;
+    return { nums: parts.map(Number), suffix };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa || !pb) {
+    const sa = String(a);
+    const sb = String(b);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  }
+  const len = Math.max(pa.nums.length, pb.nums.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa.nums[i] || 0) - (pb.nums[i] || 0);
+    if (diff) return diff;
+  }
+  if (pa.suffix === pb.suffix) return 0;
+  // a bare release outranks a suffixed build of the same core.
+  if (!pa.suffix) return 1;
+  if (!pb.suffix) return -1;
+  return pa.suffix < pb.suffix ? -1 : 1;
+}
+
+// true when installing `version` over `currentVersion` is not an
+// upgrade: same version or older. drives the red warning banner
+// alongside the signed rollback flag.
+export function isDowngradeOrSame(version, currentVersion) {
+  return compareVersions(version, currentVersion) <= 0;
+}
+
 export function denialCanonicalBytes(requestId, nodeId, denialText) {
   return JSON.stringify({
     action: "deny",

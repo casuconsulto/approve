@@ -106,3 +106,93 @@ test("posix proposal bytes keep mixed-case paths", () => {
   // re-canonicalizing parsed posix bytes is a fixed point
   assert.equal(canonicalProposalBytes(JSON.parse(posix), "posix"), posix);
 });
+
+// signed self-update (phase 2b.2): canonical bytes are the shared
+// contract with the agent producer — compact json, sorted keys, no
+// html escaping. the fixture vector below is pinned as an exact
+// string; if this fails, fix the page, never the vector.
+import {
+  canonicalUpdateBytes, compareVersions, isDowngradeOrSame,
+} from "../assets/canonical.js";
+
+const UPDATE_FIXTURE = {
+  action: "update",
+  changelog: "drill",
+  current_version: "0.3.2-phase2b1",
+  exe_sha256: "aa".repeat(32),
+  expires_at: "2026-12-16T08:00:00Z",
+  id: "update-test",
+  issued_at: "2026-12-16T07:55:00Z",
+  issued_by: "oz-phone-passkey",
+  node_id: "FLYUSA-32",
+  rollback: false,
+  url: "https://github.com/ozmos343/local-agent/releases/download/" +
+    "v0.3.3-phase2b2/local-agent-windows-amd64.zip",
+  version: "0.3.3-phase2b2",
+  zip_sha256: "bb".repeat(32),
+};
+
+test("update fixture vector: exact canonical bytes", () => {
+  // expected built independently from the sorted-key construction:
+  // keys sorted, each value JSON.stringify'd, joined compactly.
+  const sorted = {};
+  for (const key of Object.keys(UPDATE_FIXTURE).sort()) {
+    sorted[key] = UPDATE_FIXTURE[key];
+  }
+  const expected = JSON.stringify(sorted);
+  const bytes = canonicalUpdateBytes(UPDATE_FIXTURE);
+  assert.equal(bytes, expected);
+  assert.equal(bytes,
+    '{"action":"update","changelog":"drill",' +
+    '"current_version":"0.3.2-phase2b1",' +
+    '"exe_sha256":"' + "aa".repeat(32) + '",' +
+    '"expires_at":"2026-12-16T08:00:00Z","id":"update-test",' +
+    '"issued_at":"2026-12-16T07:55:00Z",' +
+    '"issued_by":"oz-phone-passkey","node_id":"FLYUSA-32",' +
+    '"rollback":false,' +
+    '"url":"https://github.com/ozmos343/local-agent/releases/' +
+    'download/v0.3.3-phase2b2/local-agent-windows-amd64.zip",' +
+    '"version":"0.3.3-phase2b2",' +
+    '"zip_sha256":"' + "bb".repeat(32) + '"}');
+  // re-canonicalizing parsed bytes is a fixed point (page renders
+  // and signs from parsed canonical form)
+  assert.equal(canonicalUpdateBytes(JSON.parse(bytes)), bytes);
+  // hash + challenge derive the same way as grants
+  assert.equal(sha256hex(bytes), sha256hex(expected));
+  assert.equal(
+    challenge(bytes, "AAECAwQFBgcICQoLDA0ODw", "FLYUSA-32"),
+    b64urlEncode(createHash("sha256").update(challengeInput(
+      bytes, b64urlDecode("AAECAwQFBgcICQoLDA0ODw"), "FLYUSA-32")).digest()));
+});
+
+test("update canonicalization: no html escaping, rollback bool, action forced", () => {
+  const tricky = {
+    ...UPDATE_FIXTURE,
+    changelog: 'fix <b> & "quotes" — ünïcode',
+    rollback: true,
+  };
+  const bytes = canonicalUpdateBytes(tricky);
+  assert.ok(bytes.includes('"changelog":"fix <b> & \\"quotes\\" — ünïcode"'), bytes);
+  assert.ok(bytes.includes('"rollback":true'), bytes);
+  assert.equal(canonicalUpdateBytes(JSON.parse(bytes)), bytes);
+  // kind confusion: a non-update action in the input never survives
+  // re-canonicalization, so agent bytes with action!=update refuse.
+  const confused = canonicalUpdateBytes({ ...UPDATE_FIXTURE, action: "grant" });
+  assert.ok(confused.startsWith('{"action":"update"'), confused);
+  // extra fields are dropped, missing rollback reads false — both
+  // make re-canonicalization disagree with non-contract bytes.
+  const extra = canonicalUpdateBytes({ ...UPDATE_FIXTURE, exec: "rm" });
+  assert.ok(!extra.includes("exec"), extra);
+});
+
+test("version compare drives the downgrade warning", () => {
+  assert.ok(compareVersions("0.3.3-phase2b2", "0.3.2-phase2b1") > 0);
+  assert.ok(compareVersions("0.3.2-phase2b1", "0.3.3-phase2b2") < 0);
+  assert.equal(compareVersions("0.3.3", "v0.3.3"), 0);
+  assert.ok(compareVersions("0.3.10", "0.3.9") > 0);
+  assert.ok(compareVersions("0.3.3", "0.3.3-phase2b2") > 0);
+  assert.ok(compareVersions("0.3.3-phase2b2", "0.3.3-phase2b1") > 0);
+  assert.equal(isDowngradeOrSame("0.3.3-phase2b2", "0.3.2-phase2b1"), false);
+  assert.equal(isDowngradeOrSame("0.3.2-phase2b1", "0.3.2-phase2b1"), true);
+  assert.equal(isDowngradeOrSame("0.3.1", "0.3.2-phase2b1"), true);
+});
