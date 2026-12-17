@@ -344,3 +344,38 @@ test("agent update fixture vectors: bytes, hash, challenge", () => {
       v.challenge_b64url, v.name);
   }
 });
+
+// dec 16 2026 exec drill, exact payload: page canonical bytes must
+// equal the agent's pinned bytes (local-agent
+// exec_page_echo_test.go drillCanonicalBytes). the drill refusal
+// was agent-side raw path comparison, not canonical divergence;
+// this pin keeps that proven.
+test("exec drill payload: page bytes == agent pinned bytes", () => {
+  const pending = {
+    action: "exec", cwd: "C:\\Users\\oz\\Downloads",
+    entries: [{
+      program: "C:\\Windows\\System32\\ping.exe",
+      args: ["-n", { slot: "count", kind: "int", min: 1, max: 30 },
+        "127.0.0.1"],
+      env: [],
+    }],
+    expires_at: "2026-12-17T06:07:58Z",
+    id: "exec-20261217-065758-abcdef",
+    issued_at: "2026-12-17T05:57:58Z",
+    issued_by: "oz-phone-passkey",
+    max_concurrent: 1, max_job_seconds: 60, node_id: "FLYUSA-32",
+    reason: "first exec drill: ping localhost, output read, " +
+      "mid-run kill proof (windows job object)",
+  };
+  const pinned = "{\"action\":\"exec\",\"cwd\":\"c:/users/oz/downloads\"," +
+    "\"entries\":[{\"args\":[\"-n\",{\"kind\":\"int\",\"max\":30,\"min\":1," +
+    "\"slot\":\"count\"},\"127.0.0.1\"],\"env\":[],\"program\":" +
+    "\"c:/windows/system32/ping.exe\"}],\"expires_at\":" +
+    "\"2026-12-17T06:07:58Z\",\"id\":\"exec-20261217-065758-abcdef\"," +
+    "\"issued_at\":\"2026-12-17T05:57:58Z\",\"issued_by\":" +
+    "\"oz-phone-passkey\",\"max_concurrent\":1,\"max_job_seconds\":60," +
+    "\"node_id\":\"FLYUSA-32\",\"reason\":\"first exec drill: ping " +
+    "localhost, output read, mid-run kill proof (windows job object)\"}";
+  assert.equal(canonicalExecBytes(pending, "windows"), pinned);
+  assert.equal(canonicalExecBytes(JSON.parse(pinned), "windows"), pinned);
+});
