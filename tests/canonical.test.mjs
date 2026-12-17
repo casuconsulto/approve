@@ -196,3 +196,128 @@ test("version compare drives the downgrade warning", () => {
   assert.equal(isDowngradeOrSame("0.3.2-phase2b1", "0.3.2-phase2b1"), true);
   assert.equal(isDowngradeOrSame("0.3.1", "0.3.2-phase2b1"), true);
 });
+
+// exec (phase 3): canonical bytes constructed from the spec section 5
+// shape -- entries {program,args,env} with literal/enum/int/path
+// args, cwd, max_job_seconds, max_concurrent, reason, id,
+// issued_at/by, expires_at. expected bytes below were built by an
+// independent sorted-key json implementation (python json.dumps
+// sort_keys, compact, no html escaping); if this fails, fix the
+// page, never the vector. when the agent's canonical fixtures land
+// exec vectors, they replace this hand-built one.
+import {
+  canonicalExecBytes, programBasename, isInterpreterProgram,
+  isShellProgram,
+} from "../assets/canonical.js";
+
+const EXEC_FIXTURE = {
+  entries: [{
+    program: "C:\\Python312\\python.exe",
+    args: ["train.py",
+      { slot: "epochs", kind: "int", min: 1, max: 200 },
+      { slot: "mode", kind: "enum", values: ["lora", "full"] },
+      { slot: "out", kind: "path", under: "C:\\Users\\oz\\lora\\out" }],
+    env: ["CUDA_VISIBLE_DEVICES"],
+  }],
+  cwd: "C:\\Users\\oz\\lora",
+  max_job_seconds: 7200,
+  max_concurrent: 1,
+  reason: "lora training <run> & go",
+  id: "exec-20261216-210000-abc123",
+  issued_at: "2026-12-16T21:00:00Z",
+  issued_by: "oz-phone-passkey",
+  expires_at: "2026-12-16T21:30:00Z",
+};
+const EXEC_CANONICAL =
+  '{"cwd":"c:/users/oz/lora","entries":[{"args":["train.py",' +
+  '{"kind":"int","max":200,"min":1,"slot":"epochs"},' +
+  '{"kind":"enum","slot":"mode","values":["lora","full"]},' +
+  '{"kind":"path","slot":"out","under":"c:/users/oz/lora/out"}],' +
+  '"env":["CUDA_VISIBLE_DEVICES"],' +
+  '"program":"c:/python312/python.exe"}],' +
+  '"expires_at":"2026-12-16T21:30:00Z",' +
+  '"id":"exec-20261216-210000-abc123",' +
+  '"issued_at":"2026-12-16T21:00:00Z",' +
+  '"issued_by":"oz-phone-passkey","max_concurrent":1,' +
+  '"max_job_seconds":7200,"reason":"lora training <run> & go"}';
+
+test("exec fixture vector: exact canonical bytes, hash, challenge", () => {
+  const bytes = canonicalExecBytes(EXEC_FIXTURE, "windows");
+  assert.equal(bytes, EXEC_CANONICAL);
+  assert.equal(sha256hex(bytes),
+    "e5fe38a75ed2f7d55743424873c3f3f89a315e62e3ed62c92a688b2fddabba1a");
+  assert.equal(challenge(bytes, "AAECAwQFBgcICQoLDA0ODw", "flyusa-32"),
+    "ET61mN1y5OmHH0-iUWW8TfsebdZvgvnz0YeRg5T6H84");
+  // re-canonicalizing parsed bytes is a fixed point (page renders
+  // and signs from parsed canonical form)
+  assert.equal(canonicalExecBytes(JSON.parse(bytes), "windows"), bytes);
+});
+
+test("exec canonicalization: order preserved, paths normalized, posix case kept", () => {
+  // entry/argv/enum/env order is scope: never sorted away
+  const two = {
+    ...EXEC_FIXTURE,
+    entries: [
+      { program: "C:\\tools\\b.exe", args: ["z", "a"], env: ["ZED", "ALPHA"] },
+      { program: "C:\\tools\\a.exe", args: [], env: [] },
+    ],
+  };
+  const bytes = canonicalExecBytes(two, "windows");
+  assert.ok(bytes.indexOf("b.exe") < bytes.indexOf("a.exe"), bytes);
+  assert.ok(bytes.includes('"args":["z","a"]'), bytes);
+  assert.ok(bytes.includes('"env":["ZED","ALPHA"]'), bytes);
+  assert.equal(canonicalExecBytes(JSON.parse(bytes), "windows"), bytes);
+  // posix agent: case preserved in program/cwd/under
+  const posix = canonicalExecBytes({
+    ...EXEC_FIXTURE,
+    cwd: "/home/oz/Lora",
+    entries: [{ program: "/usr/bin/Python3", args: [], env: [] }],
+  }, "posix");
+  assert.ok(posix.includes('"cwd":"/home/oz/Lora"'), posix);
+  assert.ok(posix.includes('"program":"/usr/bin/Python3"'), posix);
+  assert.equal(canonicalExecBytes(JSON.parse(posix), "posix"), posix);
+});
+
+test("exec canonicalization: action/node variant and kind confusion", () => {
+  // agent bytes carrying action="exec"+node_id (update pattern)
+  // re-canonicalize byte-exact too
+  const withAction = { ...EXEC_FIXTURE, action: "exec", node_id: "flyusa-32" };
+  const bytes = canonicalExecBytes(withAction, "windows");
+  assert.ok(bytes.startsWith('{"action":"exec","cwd":'), bytes);
+  assert.ok(bytes.includes('"node_id":"flyusa-32","reason":'), bytes);
+  assert.equal(canonicalExecBytes(JSON.parse(bytes), "windows"), bytes);
+  // a foreign action never survives: bytes claiming action=update
+  // re-canonicalize without it, so the page refuses the mismatch
+  const confused = canonicalExecBytes(
+    { ...EXEC_FIXTURE, action: "update", node_id: "flyusa-32" }, "windows");
+  assert.ok(!confused.includes('"action"'), confused);
+  assert.ok(!confused.includes('"node_id"'), confused);
+  // extra fields are dropped, so non-contract bytes disagree
+  const extra = canonicalExecBytes({ ...EXEC_FIXTURE, shell: "cmd" }, "windows");
+  assert.ok(!extra.includes("shell"), extra);
+  assert.equal(extra, EXEC_CANONICAL);
+  // unknown slot kind loses its payload in re-canonicalization
+  const badSlot = canonicalExecBytes({
+    ...EXEC_FIXTURE,
+    entries: [{ program: "C:\\tools\\a.exe", env: [],
+      args: [{ slot: "x", kind: "string", pattern: ".*" }] }],
+  }, "windows");
+  assert.ok(!badSlot.includes("pattern"), badSlot);
+});
+
+test("interpreter and shell basename detection", () => {
+  assert.equal(programBasename("C:\\Python312\\python.exe"), "python");
+  assert.equal(programBasename("/usr/bin/node"), "node");
+  for (const p of ["C:\\Python312\\python.exe", "python3", "/usr/bin/python3.11",
+      "node.exe", "ruby", "perl.exe", "php", "java.exe"]) {
+    assert.equal(isInterpreterProgram(p), true, p);
+  }
+  for (const p of ["ffmpeg.exe", "C:\\tools\\train.exe", "pythonw.exe"]) {
+    assert.equal(isInterpreterProgram(p), false, p);
+  }
+  for (const p of ["cmd.exe", "C:\\Windows\\System32\\powershell.exe",
+      "pwsh", "bash", "sh.exe", "wsl.exe", "rundll32.exe"]) {
+    assert.equal(isShellProgram(p), true, p);
+  }
+  assert.equal(isShellProgram("python.exe"), false);
+});

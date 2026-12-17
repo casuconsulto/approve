@@ -108,3 +108,18 @@ test("expired deck doorbell keeps relay summary (veto lapse auto-approves)", () 
   assert.doesNotMatch(p.body, /nothing was granted/);
   assert.equal(p.url, "/?deck=abc123"); // tap lands on the card's truth
 });
+
+test("sw.js notificationclick opens the payload approve url, not pwa root", () => {
+  // regression (owed fix): the tap target is the approve url from
+  // the push payload data (?request=/?deck= deep link), opened via
+  // clients.openWindow with the absolute url -- never a bare "/"
+  // pwa-root navigation that drops the deep link.
+  const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
+  assert.match(sw, /addEventListener\("notificationclick"/);
+  assert.match(sw, /event\.notification\.data && event\.notification\.data\.url/);
+  assert.match(sw, /clients\.openWindow\(absolute\)/);
+  assert.doesNotMatch(sw, /openWindow\(["']\/["']\)/);
+  assert.doesNotMatch(sw, /\.navigate\(/);
+  // and the url stored on the notification is the payload's url
+  assert.match(sw, /data: \{ url: p\.url/);
+});

@@ -29,6 +29,18 @@ signature against the enrolled key before anything issues.
   set or the version is not newer than the running one. approve signs
   the update bytes and posts `{kind: "approval", update, assertion}`;
   deny signs the same denial kind as grants.
+  exec proposals (phase 3) ride the same link: `kind: "exec"` with an
+  exec object (entries of program + argv template with typed
+  enum/int/path slots + env names, cwd, max job seconds, max
+  concurrent). rendered exact from canonical bytes — no narrowing in
+  v1, approve the exact allowlist or deny — under a red code-execution
+  banner, with interpreter warnings (python/node/ruby/perl/php/java:
+  a script arg is code execution of that script, -c args visible),
+  shell interpreters refused, and plain not-a-sandbox text (the
+  program can do anything the service account can, network included).
+  approve posts `{kind: "approval", exec, assertion}`; deny is the
+  same signed denial. push taps open the payload's approve url
+  (`?request=<id>`) via `clients.openWindow`, never the pwa root.
 - `/?enroll=<id>` or bare page + one-time code — passkey registration
   ceremony started in the elevated local cli. code checked against the
   ceremony hash page-side, register (rpId `approve.casuconsulto.click`,

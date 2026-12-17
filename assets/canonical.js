@@ -139,6 +139,96 @@ export function canonicalUpdateBytes(update) {
   return JSON.stringify(obj);
 }
 
+// canonical exec bytes (phase 3 program-allowlist jobs): compact
+// json, sorted keys, no html escaping, every field explicit. the
+// signed exec object is {entries, cwd, max_job_seconds,
+// max_concurrent, reason, id, issued_at, issued_by, expires_at};
+// entries are {program, args, env} with args an argv template of
+// literal strings and typed slot objects (enum/int/path). program,
+// cwd, and path-slot `under` are paths and normalize like grant
+// paths (agent-declared path_normalization); everything else --
+// entry order, argv order, enum values, env names -- is preserved
+// exactly as signed, because reordering any of it would sign a
+// different scope than the one rendered. action/node_id ride along
+// only when the agent's bytes carry action="exec" (the update
+// pattern); a foreign action never survives re-canonicalization,
+// so kind-confused bytes refuse instead of rendering.
+function canonicalExecArg(arg, normalize) {
+  if (typeof arg === "string") return arg;
+  if (!arg || typeof arg !== "object") return arg;
+  if (arg.kind === "enum") {
+    return { kind: "enum", slot: arg.slot, values: arg.values };
+  }
+  if (arg.kind === "int") {
+    return { kind: "int", max: arg.max, min: arg.min, slot: arg.slot };
+  }
+  if (arg.kind === "path") {
+    return {
+      kind: "path", slot: arg.slot,
+      under: typeof arg.under === "string" ? normalize(arg.under) : arg.under,
+    };
+  }
+  // unknown slot kind: keep only kind+slot so re-canonicalization
+  // disagrees with any fuller agent bytes and the page refuses.
+  return { kind: arg.kind, slot: arg.slot };
+}
+
+export function canonicalExecBytes(exec, pathMode = "windows") {
+  const normalize = (p) => normalizeCanonicalPath(p, pathMode !== "posix");
+  const entries = (Array.isArray(exec.entries) ? exec.entries : []).map(
+    (entry) => ({
+      args: (Array.isArray(entry.args) ? entry.args : []).map(
+        (arg) => canonicalExecArg(arg, normalize)),
+      env: Array.isArray(entry.env) ? [...entry.env] : entry.env,
+      program: typeof entry.program === "string"
+        ? normalize(entry.program) : entry.program,
+    }));
+  const obj = {};
+  if (exec.action === "exec") obj.action = "exec";
+  obj.cwd = typeof exec.cwd === "string" ? normalize(exec.cwd) : exec.cwd;
+  obj.entries = entries;
+  obj.expires_at = exec.expires_at;
+  obj.id = exec.id;
+  obj.issued_at = exec.issued_at;
+  obj.issued_by = exec.issued_by;
+  obj.max_concurrent = exec.max_concurrent;
+  obj.max_job_seconds = exec.max_job_seconds;
+  if (exec.action === "exec") obj.node_id = exec.node_id;
+  obj.reason = exec.reason;
+  // keys above are inserted in sorted order (action, cwd, entries,
+  // expires_at, id, issued_at, issued_by, max_concurrent,
+  // max_job_seconds, node_id, reason).
+  return JSON.stringify(obj);
+}
+
+// program basename for warnings/titles: both separators, case-folded,
+// .exe stripped. "c:/python312/python.exe" -> "python".
+export function programBasename(program) {
+  const base = String(program).replaceAll("\\", "/")
+    .replace(/\/+$/, "").split("/").pop() || "";
+  return base.toLowerCase().replace(/\.exe$/, "");
+}
+
+// interpreters that are legitimate programs but whose script arg is
+// code execution of that script (spec section 5): the page
+// red-banners these so oz reads the argv template as code, and
+// -c/-e-style literal args stay visible in the signed scope.
+const INTERPRETERS = new Set(
+  ["python", "python3", "node", "ruby", "perl", "php", "java"]);
+export function isInterpreterProgram(program) {
+  const base = programBasename(program);
+  return INTERPRETERS.has(base) || /^python3\.\d+$/.test(base);
+}
+
+// shell interpreters are refused outright agent-side in v1; the page
+// refuses to render one for signing too, so a relay/agent bug can
+// never dress a general shell up as an allowlist entry.
+const SHELLS = new Set(["cmd", "powershell", "pwsh", "bash", "sh",
+  "wsl", "cscript", "wscript", "mshta", "rundll32", "regsvr32"]);
+export function isShellProgram(program) {
+  return SHELLS.has(programBasename(program));
+}
+
 // version ordering for the rollback/downgrade warning: dotted
 // numerics compare numerically (0.3.10 > 0.3.9), a leading v is
 // ignored, and the suffix after "-" breaks numeric ties

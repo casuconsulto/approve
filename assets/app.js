@@ -5,7 +5,8 @@
 // widening is not offered and the agent refuses it regardless.
 import {
   RP_ID, ORIGIN, canonicalProposalBytes, canonicalUpdateBytes,
-  isDowngradeOrSame, denialCanonicalBytes,
+  canonicalExecBytes, programBasename, isInterpreterProgram,
+  isShellProgram, isDowngradeOrSame, denialCanonicalBytes,
   revokeCanonicalBytes, challengeInput, b64urlEncode, b64urlDecode,
   normalizeEnrollCode, normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
@@ -123,31 +124,56 @@ async function loadProposal(requestId) {
     problems.push("canonical bytes are not a proposal object");
     parsed = null;
   }
-  // kind comes from the canonical bytes themselves (action field),
-  // never from the summary: the summary is only a hint for the
-  // doorbell, and a hint that contradicts the bytes is a refusal,
-  // not a rendering choice. grants carry no action field; updates
-  // carry action="update". anything else is not signable here.
-  const summaryKind = body.proposal && typeof body.proposal === "object"
-    ? body.proposal.kind : undefined;
-  if (summaryKind !== undefined
-      && summaryKind !== "grant" && summaryKind !== "update") {
+  // kind comes from the canonical bytes themselves, never from the
+  // summary alone: the summary is only a hint for the doorbell, and
+  // a hint that contradicts the bytes is a refusal, not a rendering
+  // choice. grants carry no action field; updates carry
+  // action="update"; exec bytes carry entries+cwd+job caps (and
+  // action="exec" when the agent includes it). anything else is not
+  // signable here.
+  const proposalSummary = body.proposal && typeof body.proposal === "object"
+    ? body.proposal : {};
+  const summaryKinds = [body.kind, proposalSummary.kind]
+    .filter((k) => k !== undefined);
+  if (summaryKinds.some(
+      (k) => k !== "grant" && k !== "update" && k !== "exec")) {
     problems.push("unknown proposal kind in relay payload");
   }
+  if (new Set(summaryKinds).size > 1) {
+    problems.push("proposal kind fields disagree in relay payload");
+  }
+  const summaryKind = summaryKinds[0];
   const isUpdate = !!parsed && parsed.action === "update";
-  if (parsed && parsed.action !== undefined && !isUpdate) {
+  const isExec = !!parsed && (parsed.action === "exec"
+    || (Array.isArray(parsed.entries) && typeof parsed.cwd === "string"
+      && "max_job_seconds" in parsed && "max_concurrent" in parsed));
+  if (parsed && parsed.action !== undefined && !isUpdate && !isExec) {
     problems.push("canonical action is not a proposal kind this page signs");
+  }
+  if (isUpdate && isExec) {
+    problems.push("canonical bytes claim to be both update and exec");
   }
   if (summaryKind === "update" && parsed && !isUpdate) {
     problems.push("summary says update but canonical bytes are not an update");
   }
-  if (summaryKind === "grant" && isUpdate) {
-    problems.push("summary says grant but canonical bytes are an update");
+  if (summaryKind === "exec" && parsed && !isExec) {
+    problems.push("summary says exec but canonical bytes are not exec");
+  }
+  if (summaryKind === "grant" && (isUpdate || isExec)) {
+    problems.push("summary says grant but canonical bytes are not a grant");
+  }
+  if ((summaryKind === "update" || summaryKind === "exec")
+      && parsed && !isUpdate && !isExec) {
+    // covered above per-kind; kept explicit so a future kind cannot
+    // fall through to the grant renderer by omission.
+    problems.push("canonical bytes do not match the summary kind");
   }
   if (parsed) {
     const recanonicalized = isUpdate
       ? canonicalUpdateBytes(parsed)
-      : canonicalProposalBytes(parsed, pathMode);
+      : isExec
+        ? canonicalExecBytes(parsed, pathMode)
+        : canonicalProposalBytes(parsed, pathMode);
     if (recanonicalized !== body.canonical_bytes) {
       problems.push("page re-canonicalization disagrees with agent bytes");
     }
@@ -160,6 +186,7 @@ async function loadProposal(requestId) {
       problems.push("challenge mismatch");
     }
     if (isUpdate) validateUpdateFields(parsed, body, problems);
+    if (isExec) validateExecFields(parsed, body, pathMode, problems);
   }
   if (problems.length) {
     status("<strong>refusing to render for signing:</strong> " +
@@ -169,6 +196,7 @@ async function loadProposal(requestId) {
   }
   status("");
   if (isUpdate) renderUpdateProposal(body, parsed);
+  else if (isExec) renderExecProposal(body, parsed, pathMode);
   else renderProposal(body, parsed, pathMode);
 }
 
@@ -364,6 +392,332 @@ function renderUpdateProposal(payload, update) {
       if (code !== 200) throw new RelayRefusal(relayErrorHtml("update-answer", code));
       finish("<strong>denial signed and sent.</strong> nothing was " +
         "updated; the running version stays.");
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      $("#deny-btn").disabled = false;
+    }
+  });
+}
+
+// field-shape gate for exec bytes, on top of the byte-exact
+// cross-checks: caps the signature cannot override agent-side are
+// re-checked here so oz never signs a scope the agent would refuse
+// (or worse, one this page rendered misleadingly). the summary exec
+// object, when the relay payload carries one, must re-canonicalize
+// to the exact signed bytes -- a summary that disagrees with the
+// canonical bytes is a refusal, not a rendering choice.
+function validateExecFields(exec, payload, pathMode, problems) {
+  for (const field of ["cwd", "expires_at", "id", "issued_at",
+      "issued_by", "reason"]) {
+    if (typeof exec[field] !== "string" || !exec[field]) {
+      problems.push(`exec field ${field} missing`);
+    }
+  }
+  if (exec.issued_by !== undefined
+      && exec.issued_by !== "oz-phone-passkey") {
+    problems.push("exec issued_by is not oz-phone-passkey");
+  }
+  if (exec.action === "exec" && exec.node_id !== payload.node_id) {
+    problems.push("exec node_id does not match relay payload node");
+  }
+  for (const field of ["issued_at", "expires_at"]) {
+    if (typeof exec[field] === "string"
+        && Number.isNaN(Date.parse(exec[field]))) {
+      problems.push(`exec field ${field} is not a time`);
+    }
+  }
+  if (!Number.isInteger(exec.max_job_seconds)
+      || exec.max_job_seconds < 1 || exec.max_job_seconds > 14400) {
+    problems.push("exec max_job_seconds is not an integer in 1..14400");
+  }
+  if (!Number.isInteger(exec.max_concurrent)
+      || exec.max_concurrent < 1 || exec.max_concurrent > 2) {
+    problems.push("exec max_concurrent is not 1 or 2");
+  }
+  const absolute = (p) => typeof p === "string"
+    && (pathMode === "posix" ? p.startsWith("/")
+      : /^[a-z]:\//i.test(p) || p.startsWith("//"));
+  if (typeof exec.cwd === "string" && !absolute(exec.cwd)) {
+    problems.push("exec cwd is not an absolute path");
+  }
+  if (!Array.isArray(exec.entries)
+      || exec.entries.length < 1 || exec.entries.length > 8) {
+    problems.push("exec entries is not a list of 1..8 programs");
+    return;
+  }
+  exec.entries.forEach((entry, i) => {
+    const where = `exec entry ${i + 1}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`${where} is not an object`);
+      return;
+    }
+    if (!absolute(entry.program)) {
+      problems.push(`${where} program is not an absolute path`);
+    } else if (isShellProgram(entry.program)) {
+      problems.push(`${where} program is a shell interpreter, refused in v1`);
+    }
+    if (!Array.isArray(entry.args)) {
+      problems.push(`${where} args is not a list`);
+    } else {
+      entry.args.forEach((arg, j) => {
+        const at = `${where} arg ${j + 1}`;
+        if (typeof arg === "string") return;
+        if (!arg || typeof arg !== "object" || Array.isArray(arg)
+            || typeof arg.slot !== "string" || !arg.slot) {
+          problems.push(`${at} is neither a literal nor a named slot`);
+          return;
+        }
+        if (arg.kind === "enum") {
+          if (!Array.isArray(arg.values) || !arg.values.length
+              || arg.values.some((v) => typeof v !== "string")) {
+            problems.push(`${at} enum slot has no string values`);
+          }
+        } else if (arg.kind === "int") {
+          if (!Number.isInteger(arg.min) || !Number.isInteger(arg.max)
+              || arg.min > arg.max) {
+            problems.push(`${at} int slot bounds are not integers min<=max`);
+          }
+        } else if (arg.kind === "path") {
+          if (!absolute(arg.under)) {
+            problems.push(`${at} path slot under is not an absolute path`);
+          }
+        } else {
+          problems.push(`${at} slot kind is not enum, int, or path`);
+        }
+      });
+    }
+    if (!Array.isArray(entry.env)
+        || entry.env.some((name) => typeof name !== "string"
+          || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) {
+      problems.push(`${where} env is not a list of variable names`);
+    }
+  });
+  // summary cross-check: top-level exec (wire contract) or
+  // proposal.exec must be the same scope as the canonical bytes.
+  const summary = (payload.exec && typeof payload.exec === "object")
+    ? payload.exec
+    : (payload.proposal && typeof payload.proposal === "object"
+        && payload.proposal.exec
+        && typeof payload.proposal.exec === "object")
+      ? payload.proposal.exec : null;
+  if (summary) {
+    const { kind: _kind, ...rest } = summary;
+    const merged = exec.action === "exec"
+      ? { action: "exec", node_id: exec.node_id, ...rest }
+      : rest;
+    if (canonicalExecBytes(merged, pathMode) !== payload.canonical_bytes) {
+      problems.push("summary exec object disagrees with canonical bytes");
+    }
+  }
+}
+
+function fmtDuration(seconds) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  const parts = [];
+  if (h) parts.push(`${h}h`);
+  if (m) parts.push(`${m}m`);
+  if (s || !parts.length) parts.push(`${s}s`);
+  return `${parts.join(" ")} (${seconds}s)`;
+}
+
+// one argv-template element as oz reads it: literals exact, slots as
+// typed placeholders naming every value the caller may substitute.
+function execArgText(arg) {
+  if (typeof arg === "string") return arg;
+  if (arg.kind === "enum") {
+    return `<${arg.slot}: enum ${arg.values.join("|")}>`;
+  }
+  if (arg.kind === "int") return `<${arg.slot}: int ${arg.min}..${arg.max}>`;
+  if (arg.kind === "path") return `<${arg.slot}: path under ${arg.under}>`;
+  return `<${arg.slot}: ${arg.kind}>`;
+}
+
+// exec (phase 3): rendered from the canonical bytes only, no
+// narrowing in v1 (approve the exact allowlist or deny), red
+// throughout because approving is code execution on the node.
+function renderExecProposal(payload, exec, pathMode = "windows") {
+  const interpreters = exec.entries.filter(
+    (entry) => isInterpreterProgram(entry.program));
+  const codeFlags = [];
+  for (const entry of exec.entries) {
+    for (const arg of entry.args) {
+      if (typeof arg === "string"
+          && ["-c", "-e", "--eval", "-Command"].includes(arg)) {
+        codeFlags.push(`${programBasename(entry.program)} ${arg}`);
+      }
+    }
+  }
+
+  $("#proposal").innerHTML = `
+    ${payload.answered ? `<div class="banner">this proposal already has an
+      answer in the mailbox. answering again replaces it until the agent
+      collects it; the agent burns the nonce on whatever it processes.</div>` : ""}
+    <div class="banner red"><strong>exec: code execution.</strong>
+      approving lets tacitus run exactly the program(s) below, with
+      exactly this argv template, on ${esc(payload.node_id)}. this is
+      not a file grant — read every program and argument before you
+      tap anything.</div>
+    ${interpreters.length ? `<div class="banner red">
+      <strong>interpreter warning:</strong>
+      ${interpreters.map((entry) =>
+        `<span class="mono">${esc(programBasename(entry.program))}</span>`
+      ).join(", ")} is an interpreter. a script-path argument is code
+      execution of that script, and -c/-e-style arguments are arbitrary
+      code inline. the literal arguments below are the whole scope —
+      if a script path is named, approving runs whatever that script
+      says at run time.</div>` : ""}
+    ${codeFlags.length ? `<div class="banner red">
+      <strong>inline-code flag in argv:</strong>
+      ${codeFlags.map((f) => `<span class="mono">${esc(f)}</span>`).join(", ")}
+      — the argument after it is code, visible in the template below.
+      approve only if that code is exactly what you mean to run.</div>` : ""}
+    <div class="banner red"><strong>not a sandbox.</strong> this is an
+      allowlist boundary, not confinement: a running program can do
+      anything the service account can do — read and write outside the
+      cwd, use the network, spawn children. there is no filesystem or
+      network confinement in v1. you are trusting these programs; the
+      gate makes that trust explicit, narrow, mortal, and audited, it
+      does not make an untrusted program safe.</div>
+    <div class="card danger-zone">
+      <h2>exec proposal</h2>
+      <dl class="scope">
+        <dt>reason (tacitus, in chat first)</dt>
+        <dd class="reason">${esc(exec.reason)}</dd>
+        <dt>node</dt><dd class="mono">${esc(payload.node_id)}</dd>
+        <dt>working directory (cwd, every job)</dt>
+        <dd><div class="path">${esc(exec.cwd)}</div></dd>
+        <dt>max job duration</dt>
+        <dd>${esc(fmtDuration(exec.max_job_seconds))} per job
+          (a started job runs to this cap even past grant expiry)</dd>
+        <dt>max concurrent jobs</dt><dd>${esc(exec.max_concurrent)}</dd>
+        <dt>grant expires (new jobs stop starting)</dt>
+        <dd>${esc(fmtTime(exec.expires_at))}</dd>
+        <dt>proposal expires (answer by)</dt>
+        <dd>${esc(fmtTime(payload.expires_at))}
+          · <span class="countdown" id="countdown"></span></dd>
+        <dt>exec id</dt><dd class="mono">${esc(exec.id)}</dd>
+        <dt>canonical hash</dt>
+        <dd class="mono">${esc(payload.canonical_hash.slice(0, 16))}…</dd>
+      </dl>
+      ${exec.entries.map((entry, i) => `
+      <h3>entry ${i + 1}: <span class="mono">${esc(programBasename(entry.program))}</span>${isInterpreterProgram(entry.program) ? " (interpreter)" : ""}</h3>
+      <dl class="scope">
+        <dt>program</dt>
+        <dd><div class="path">${esc(entry.program)}</div></dd>
+        <dt>argv template</dt>
+        <dd><div class="path">${esc([entry.program,
+          ...entry.args.map(execArgText)].join(" "))}</div>
+          ${entry.args.length ? `<ol>${entry.args.map((arg) =>
+            `<li class="mono">${esc(execArgText(arg))}${typeof arg === "string" ? " (literal)" : " (slot — caller picks within this)"}</li>`).join("")}</ol>`
+            : "<p class=\"mut\">no arguments: the program runs bare.</p>"}</dd>
+        <dt>env names inherited</dt>
+        <dd class="mono">${entry.env.length
+          ? entry.env.map(esc).join(", ")
+          : "(none beyond the built-in set)"}</dd>
+      </dl>`).join("")}
+    </div>
+
+    <div class="signing">you are signing <strong>exactly this exec
+      allowlist</strong>: ${exec.entries.map((entry) =>
+        `<span class="mono">${esc(programBasename(entry.program))}</span>`
+      ).join(", ")} in <span class="path">${esc(exec.cwd)}</span>,
+      up to ${esc(fmtDuration(exec.max_job_seconds))} per job,
+      ${esc(exec.max_concurrent)} at a time, until
+      ${esc(exec.expires_at)}. no narrowing for exec in v1: a different
+      program, argument, or slot needs a fresh proposal.</div>
+    <button id="approve-btn" class="danger">approve exec with passkey</button>
+
+    <div class="card">
+      <h2>deny</h2>
+      <label for="denial-text">why (optional, signed with the denial)</label>
+      <textarea id="denial-text" maxlength="512"
+        placeholder="not now — ask after iop"></textarea>
+      <button id="deny-btn" class="deny">deny with passkey</button>
+      <p class="mut">a signed denial tells the agent no, in writing.
+      silence also denies: the proposal expires on its own and nothing
+      runs.</p>
+    </div>`;
+
+  let expired = false;
+  const deadline = new Date(payload.expires_at).getTime();
+  const tick = () => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    const el = $("#countdown");
+    if (el) el.textContent = left > 0
+      ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`
+      : "expired";
+    if (left <= 0 && !expired) {
+      expired = true;
+      $("#approve-btn").disabled = true;
+      $("#deny-btn").disabled = true;
+      status("<strong>proposal expired.</strong> nothing signed; " +
+        "ask tacitus to propose again.", "red");
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  const nonce = b64urlDecode(payload.nonce_b64url);
+  const finish = (html) => {
+    clearInterval(timer);
+    $("#proposal").innerHTML = "";
+    status(html, "ok");
+  };
+
+  $("#approve-btn").addEventListener("click", async () => {
+    if (expired) return;
+    // kind-confusion guard at the tap, not just at render: this
+    // button only ever signs the exact exec bytes that were
+    // cross-checked and rendered, echoed back in the exec field.
+    if (canonicalExecBytes(exec, pathMode) !== payload.canonical_bytes) {
+      status("<strong>refusing to sign:</strong> exec bytes changed " +
+        "under the page. nothing signed; reload the proposal.", "red");
+      return;
+    }
+    $("#approve-btn").disabled = true;
+    try {
+      const challenge = await challengeFor(
+        payload.canonical_bytes, nonce, payload.node_id);
+      const cred = await getAssertion(challenge);
+      const { status: code } = await relayFetch(
+        "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
+        { method: "POST", body: JSON.stringify({
+          kind: "approval", request_id: payload.request_id,
+          exec, assertion: assertionOf(cred),
+        }) });
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
+      finish("<strong>exec signed and sent.</strong> the agent verifies " +
+        "the signature and caps before exposing exactly these program " +
+        "entries, or refuses loudly in its audit log. tacitus sees the " +
+        "outcome via grant_status.");
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      $("#approve-btn").disabled = false;
+    }
+  });
+
+  $("#deny-btn").addEventListener("click", async () => {
+    if (expired) return;
+    const text = $("#denial-text").value.trim();
+    if (text.length > 512 || /[\u2028\u2029]/.test(text)) {
+      status("denial text too long or contains a line-separator character.", "red");
+      return;
+    }
+    $("#deny-btn").disabled = true;
+    try {
+      const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
+      const challenge = await challengeFor(canonical, nonce, payload.node_id);
+      const cred = await getAssertion(challenge);
+      const { status: code } = await relayFetch(
+        "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
+        { method: "POST", body: JSON.stringify({
+          kind: "denial", request_id: payload.request_id,
+          denial_text: text, assertion: assertionOf(cred),
+        }) });
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
+      finish("<strong>denial signed and sent.</strong> nothing was " +
+        "granted; no program can run under this proposal.");
     } catch (err) {
       status(ceremonyError(err), "red");
       $("#deny-btn").disabled = false;
