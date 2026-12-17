@@ -84,6 +84,22 @@ signature against the enrolled key before anything issues.
   re-verifies. declarative explain/collect only: nothing here is
   passkey-signed and no deck answer can mint a grant.
 
+- card bus (phases 1-2, dec 16 2026; spec laplaya-remote
+  `docs/card-bus.md` + amendment) — the deck section reads and
+  answers the card bus first (`mcp.casuconsulto.click/cards/v1`,
+  same passcode session = phone surface + global-allow admin),
+  build-91 relay as fallback when the bus is unreachable. bus
+  cards show the scheduled standing answer with veto/escalate
+  buttons, present surfaces, and signing-class chips; answers
+  carry the hash-bound signed-answer structure (signature null
+  in v1 — session auth, named gap, grant cards are not bus
+  cards). presence heartbeat while the pwa is foreground
+  (30s + visibility), so an absent phone neither auto-answers
+  nor blocks. settings on the bare page: phone standing
+  answers per class (ask/auto-yes/auto-no/ignore + secs),
+  global allow classes, min-objection secs — all behind the
+  passcode session.
+
 error text distinguishes the three failure families: gone (relay 404 —
 expired / relay restarted / already answered, with the next move named),
 relay error or unreachable (retry may work), and passkey ceremony

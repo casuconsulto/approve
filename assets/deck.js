@@ -24,6 +24,11 @@
 // the dom half only runs from initDeck(), called by app.js.
 
 export const DECK_API = "https://mcp.casuconsulto.click/deck-cards/v1";
+// card bus (phases 1-2, dec 16 2026): surfaces answer on the
+// bus; the build-91 deck relay above stays the fallback when
+// the bus is unreachable. same passcode session is the phone
+// surface credential + global-allow admin.
+export const BUS_API = "https://mcp.casuconsulto.click/cards/v1";
 export const APPROVAL_KEY = "__approval"; // reserved, as on desktop
 
 // --- pure: policy + countdown -------------------------------------------
@@ -81,7 +86,9 @@ export function countdownState(card, nowMs) {
   const expired = remainingSecs <= 0 && !paused;
   const { mode } = parsePolicy(card.policy);
   let label;
-  if (paused) {
+  if (!paused && !expired && card.scheduled) {
+    label = scheduledLabel(card, nowMs);
+  } else if (paused) {
     label = "paused — timer held" +
       (remainingSecs > 0 ? ` at ${fmtDuration(remainingSecs)}` : "");
   } else if (expired) {
@@ -219,6 +226,21 @@ export function resolvedWording(card) {
   const via = (card && card.via) || "";
   const decision = (card && card.decision) || "";
   const isDialogue = !!card && card.kind === "dialogue";
+  if (via === "global-allow") {
+    return "globally allowed — auto-approved, notification only";
+  }
+  if (via.startsWith("auto:")) {
+    const surface = via.slice(5);
+    return decision === "no"
+      ? `auto-denied by ${surface} standing answer`
+      : `auto-approved by ${surface} standing answer`;
+  }
+  if (via.startsWith("veto:")) {
+    return `vetoed on ${via.slice(5)}`;
+  }
+  if (via === "executor-offline") {
+    return "answered but the executor never ran it — not executed late";
+  }
   switch (via) {
     case "veto-window":
       return "veto window lapsed — auto-approved";
@@ -288,6 +310,80 @@ export function sessionUsable(token, exp, nowMs) {
   return expMs === null || expMs > nowMs;
 }
 
+// --- pure: card bus ---------------------------------------------------------
+
+// bus card -> the shape the deck renderer already speaks:
+// pending renders as live, resolution via/decision ride along,
+// scheduled standing answer + present surfaces preserved.
+export function normalizeBusCard(card) {
+  if (!card || typeof card !== "object") return card;
+  return {
+    ...card,
+    bus: true,
+    status: card.state === "pending" ? "live" : card.state,
+    approval_class: card.approval_class || card.class || null,
+    via: card.via || (card.resolution && card.resolution.answered_via) || null,
+    decision: card.decision ||
+      (card.resolution && card.resolution.decision) || null,
+  };
+}
+
+// scheduled standing answer wording: silence consents to the
+// scheduled outcome; any present surface can veto/escalate.
+export function scheduledLabel(card, nowMs) {
+  const sched = card && card.scheduled;
+  if (!sched) return "";
+  const at = Date.parse(sched.at);
+  const secs = Number.isNaN(at) ? null
+    : Math.max(0, Math.ceil((at - nowMs) / 1000));
+  const when = secs === null ? "" : ` in ${fmtDuration(secs)}`;
+  const what = sched.decision === "yes" ? "auto-approves" : "auto-denies";
+  return `${what}${when} (${sched.surface} standing answer) ` +
+    "unless vetoed or escalated";
+}
+
+// standing answer values for the settings editor.
+export function parseStanding(value) {
+  if (typeof value !== "string") return { mode: "ask", secs: 30 };
+  const [mode, secsRaw] = value.split(":");
+  if (mode === "ask" || mode === "ignore") return { mode, secs: 30 };
+  if (mode === "auto-yes" || mode === "auto-no") {
+    const secs = Number(secsRaw);
+    return { mode, secs: Number.isFinite(secs) ? secs : 30 };
+  }
+  return { mode: "ask", secs: 30 }; // invalid fails closed to ask
+}
+
+export function formatStanding(mode, secs) {
+  if (mode === "ask" || mode === "ignore") return mode;
+  const n = Math.max(0, Math.min(3600, Math.round(Number(secs) || 0)));
+  return `${mode}:${n}`;
+}
+
+export const BUS_POLICY_CLASSES = [
+  "player.playback", "player.transport", "player.queue",
+  "hub.lifecycle", "dialogue", "default",
+];
+
+// bus answer payload: the deck payload plus the hash-bound
+// signed-answer structure. signature is null in v1
+// (passcode-session auth; passkey signing is the named gap,
+// never faked — grant cards are not bus cards).
+export function buildBusAnswerPayload(card, answers) {
+  const payload = buildAnswerPayload(card, answers);
+  return {
+    ...payload,
+    signed_answer: {
+      card_id: card ? card.id : null,
+      card_hash: card ? card.card_hash : null,
+      decision: payload.decision,
+      surface: "phone",
+      auth_method: "passcode-session",
+      signature: null,
+    },
+  };
+}
+
 // --- dom surface ------------------------------------------------------------
 
 const TOKEN_KEY = "approve.deck_token";
@@ -335,9 +431,15 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   };
 
   async function deckFetch(path, options = {}) {
+    return apiFetch(DECK_API, path, options);
+  }
+  async function busFetch(path, options = {}) {
+    return apiFetch(BUS_API, path, options);
+  }
+  async function apiFetch(base, path, options = {}) {
     let resp;
     try {
-      resp = await fetch(DECK_API + path, {
+      resp = await fetch(base + path, {
         method: options.method || "GET",
         headers: {
           "content-type": "application/json",
@@ -353,6 +455,33 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     let body = null;
     try { body = await resp.json(); } catch { /* non-json */ }
     return { status: resp.status, body };
+  }
+
+  // phone presence on the bus: foreground = present. the
+  // heartbeat (30s while open) plus visibility changes are
+  // the signal; stale after 180s bus-side, so a closed pwa
+  // neither auto-answers nor blocks. registration is
+  // idempotent and carries no policy (settings own that).
+  let presenceTimer = null;
+  async function sendPresence() {
+    if (!token) return;
+    await busFetch("/surfaces/phone/presence", {
+      method: "POST",
+      body: { present: !document.hidden },
+    });
+  }
+  async function registerPhoneSurface() {
+    if (!token) return;
+    await busFetch("/surfaces", {
+      method: "POST",
+      body: {
+        surface_id: "phone", kind: "phone",
+        capabilities: ["render", "answer", "notify"],
+        presence: { present: !document.hidden },
+      },
+    });
+    if (presenceTimer) clearInterval(presenceTimer);
+    presenceTimer = setInterval(sendPresence, 30000);
   }
 
   const relayProblem = (code) => {
@@ -465,7 +594,7 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
         <span class="deck-meta">${cardMeta(c)}</span>
         <span class="mut">${esc(resolvedWording(c))}</span>
       </div>`).join("");
-    root.innerHTML = `
+    listRoot().innerHTML = `
       ${pending.length
         ? `<h3 class="deck-heading">waiting (${pending.length})</h3>${pendingHtml}`
         : `<p class="mut">nothing waiting. when tacitus parks a card
@@ -475,13 +604,135 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   }
 
   async function loadList() {
+    // bus first; build-91 relay is the fallback when the bus
+    // is unreachable (migration no-break).
+    const bus = await busFetch("/cards");
+    if (bus.status === 401) { sessionExpired(); return; }
+    if (bus.status === 200 && bus.body && Array.isArray(bus.body.cards)) {
+      renderList(bus.body.cards.map(normalizeBusCard));
+      return;
+    }
     const { status: code, body } = await deckFetch("/cards");
     if (code === 401) { sessionExpired(); return; }
     if (code !== 200 || !body || !Array.isArray(body.cards)) {
-      root.innerHTML = `<div class="banner red">${relayProblem(code === 200 ? 502 : code)}</div>`;
+      listRoot().innerHTML =
+        `<div class="banner red">${relayProblem(code === 200 ? 502 : code)}</div>`;
       return;
     }
     renderList(body.cards);
+  }
+
+  // list and settings live in separate containers so the 5s
+  // list poll never clobbers a settings edit in progress.
+  function listRoot() {
+    let el = root.querySelector("#deck-list");
+    if (!el) {
+      root.innerHTML =
+        `<div id="deck-list"></div><div id="deck-settings"></div>`;
+      el = root.querySelector("#deck-list");
+      renderSettings();
+    }
+    return el;
+  }
+
+  // --- bus settings (passcode session = admin) -----------------------------
+  // per-surface standing answers for this phone, plus the
+  // global-allow admin config. invalid values fail closed to
+  // ask bus-side; grant classes can never be globally allowed.
+
+  async function renderSettings() {
+    const el = root.querySelector("#deck-settings");
+    if (!el || mode !== "home" || !token) return;
+    const [globalRes, phoneRes, surfacesRes] = await Promise.all([
+      busFetch("/policy/global"),
+      busFetch("/surfaces/phone/policy"),
+      busFetch("/surfaces"),
+    ]);
+    if (globalRes.status !== 200) {
+      el.innerHTML = "";
+      return; // bus unreachable: relay fallback, no settings
+    }
+    const global = globalRes.body.policy || {};
+    const phonePolicy = (phoneRes.body && phoneRes.body.policy) || {};
+    const surfaces = (surfacesRes.body && surfacesRes.body.surfaces) || [];
+    const presenceBits = surfaces.map((s) =>
+      `${esc(s.surface_id)}: ${s.present ? "present" : "absent"}`)
+      .join(" · ");
+    const row = (cls) => {
+      const { mode: standingMode, secs } =
+        parseStanding(phonePolicy[cls]);
+      const options = ["ask", "auto-yes", "auto-no", "ignore"]
+        .map((m) => `<option value="${m}"${m === standingMode ? " selected" : ""}>${m}</option>`)
+        .join("");
+      return `<div class="deck-setting">
+        <label>${esc(cls)}</label>
+        <select data-standing-class="${esc(cls)}">${options}</select>
+        <input type="number" min="0" max="3600" value="${secs}"
+          data-standing-secs="${esc(cls)}" aria-label="seconds">
+        <span class="mut">secs</span>
+      </div>`;
+    };
+    el.innerHTML = `
+      <h3 class="deck-heading">card bus settings</h3>
+      <p class="mut">standing answers from this phone: a present
+      surface's auto-yes/auto-no schedules a veto window; any
+      present surface can veto or escalate; silence consents.
+      an absent phone neither answers nor blocks.
+      ${presenceBits ? `<br>surfaces — ${presenceBits}` : ""}</p>
+      ${BUS_POLICY_CLASSES.map(row).join("")}
+      <button id="deck-save-phone-policy" class="primary">
+        save phone standing answers</button>
+      <div class="deck-setting">
+        <label>global allow (comma-separated classes)</label>
+        <input type="text" id="deck-global-allow"
+          value="${esc((global.global_allow || []).join(", "))}"
+          placeholder="e.g. player.playback">
+      </div>
+      <div class="deck-setting">
+        <label>min objection secs (timer-zero clamp)</label>
+        <input type="number" min="0" max="3600"
+          id="deck-min-objection"
+          value="${esc(String(global.min_objection_secs ?? 10))}">
+      </div>
+      <p class="mut">a globally allowed class bypasses
+      confirmation on every surface and arrives as a
+      notification only. grant classes can never be allowed.</p>
+      <button id="deck-save-global" class="primary">
+        save global allow</button>
+      <p class="mut" id="deck-settings-status"></p>`;
+    const statusEl = el.querySelector("#deck-settings-status");
+    el.querySelector("#deck-save-phone-policy")
+      .addEventListener("click", async () => {
+        const policy = {};
+        el.querySelectorAll("[data-standing-class]").forEach((sel) => {
+          const cls = sel.dataset.standingClass;
+          const secs = el.querySelector(
+            `[data-standing-secs="${CSS.escape(cls)}"]`).value;
+          policy[cls] = formatStanding(sel.value, secs);
+        });
+        const { status: code } = await busFetch(
+          "/surfaces/phone/policy",
+          { method: "PUT", body: { policy } });
+        statusEl.textContent = code === 200
+          ? "phone standing answers saved."
+          : `save failed (${code}).`;
+      });
+    el.querySelector("#deck-save-global")
+      .addEventListener("click", async () => {
+        const allow = el.querySelector("#deck-global-allow").value
+          .split(",").map((v) => v.trim()).filter(Boolean);
+        const minObjection = Number(
+          el.querySelector("#deck-min-objection").value);
+        const { status: code, body } = await busFetch(
+          "/policy/global", {
+            method: "PUT",
+            body: { global_allow: allow,
+                    min_objection_secs: minObjection },
+          });
+        statusEl.textContent = code === 200
+          ? "global allow saved."
+          : `save failed (${code})${body && body.error ? ": " + body.error : ""}.`;
+      });
   }
 
   // --- detail ----------------------------------------------------------------
@@ -497,9 +748,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       if (pauseDesired === pauseSent) return;
       if (!card || card.status !== "live" || answeredLocally) return;
       const sending = pauseDesired;
-      const { status: code } = await deckFetch(
-        `/cards/${encodeURIComponent(phoneId)}/pause`,
-        { method: "POST", body: { paused: sending } });
+      const { status: code } = card.bus
+        ? await busFetch(
+            `/cards/${encodeURIComponent(card.id)}/object`,
+            { method: "POST",
+              body: { action: sending ? "pause" : "resume" } })
+        : await deckFetch(
+            `/cards/${encodeURIComponent(phoneId)}/pause`,
+            { method: "POST", body: { paused: sending } });
       if (code === 200) pauseSent = sending;
     }, 300);
   }
@@ -582,8 +838,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       <div class="card${resolved ? " deck-resolved" : ""}">
         <h2>${esc(card.title || "(untitled card)")}</h2>
         <div class="deck-meta">${cardMeta(card)}
+          ${card.bus ? `<span class="chip">card bus</span>` : ""}
+          ${card.signing ? `<span class="chip">signing class</span>` : ""}
           ${card.paused && !resolved
             ? `<span class="chip paused-badge">paused</span>` : ""}</div>
+        ${card.bus && card.present_surfaces
+          ? `<p class="mut">present surfaces: ${
+              esc(card.present_surfaces.join(", ") || "none")}</p>`
+          : ""}
         ${card.body ? `<div class="deck-body">${esc(card.body)}</div>` : ""}
         ${resolved
           ? `<div class="banner ok"><strong>${esc(resolvedWording(card))}.</strong>
@@ -594,6 +856,15 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
                   this phone.</strong> the daemon takes the first
                   answer; this card resolves as answered via phone.</div>`
                : ""}</div>
+             ${card.bus && card.scheduled ? `
+             <div class="seg">
+               <button type="button" id="deck-veto">veto now</button>
+               <button type="button" id="deck-escalate">
+                 escalate to ask</button>
+             </div>
+             <p class="mut">a standing answer is scheduled;
+             veto resolves no now, escalate cancels standing
+             answers and asks every present surface.</p>` : ""}
              ${detailFields().map(fieldHtml).join("")}
              <p class="mut" id="deck-hint"></p>
              <button id="deck-submit" class="primary">
@@ -693,6 +964,25 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     });
     const submit = root.querySelector("#deck-submit");
     if (submit) submit.addEventListener("click", submitAnswer);
+    const object = async (action) => {
+      const { status: code } = await busFetch(
+        `/cards/${encodeURIComponent(card.id)}/object`,
+        { method: "POST", body: { action } });
+      if (code === 401) { sessionExpired(); return; }
+      const fresh = await fetchCard();
+      if (fresh) { card = fresh; renderDetail(); }
+      if (code !== 200) {
+        detailBanner(`<strong>objection refused (${code}).</strong> ` +
+          "objection needs a present surface; answering " +
+          "explicitly still works.");
+      }
+    };
+    const veto = root.querySelector("#deck-veto");
+    if (veto) veto.addEventListener("click", () => object("veto"));
+    const escalate = root.querySelector("#deck-escalate");
+    if (escalate) {
+      escalate.addEventListener("click", () => object("escalate"));
+    }
   }
 
   async function submitAnswer() {
@@ -702,9 +992,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     if (errors.length) { refreshDetailState(); return; }
     submitting = true;
     setControlsDisabled(true);
-    const { status: code } = await deckFetch(
-      `/cards/${encodeURIComponent(phoneId)}/answer`,
-      { method: "POST", body: buildAnswerPayload(card, answers) });
+    const { status: code } = card.bus
+      ? await busFetch(
+          `/cards/${encodeURIComponent(card.id)}/answer`,
+          { method: "POST",
+            body: buildBusAnswerPayload(card, answers) })
+      : await deckFetch(
+          `/cards/${encodeURIComponent(phoneId)}/answer`,
+          { method: "POST", body: buildAnswerPayload(card, answers) });
     submitting = false;
     if (code === 200) {
       answeredLocally = true;
@@ -750,6 +1045,12 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   }
 
   async function fetchCard() {
+    const bus = await busFetch(
+      `/cards/${encodeURIComponent(phoneId)}`);
+    if (bus.status === 401) { sessionExpired(); return null; }
+    if (bus.status === 200 && bus.body && bus.body.card) {
+      return normalizeBusCard(bus.body.card);
+    }
     const { status: code, body } = await deckFetch(
       `/cards/${encodeURIComponent(phoneId)}`);
     if (code === 401) { sessionExpired(); return null; }
@@ -774,6 +1075,15 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   async function loadDetail() {
     root.innerHTML = `<div class="card"><h2>deck card</h2>
       <p class="mut">fetching card…</p></div>`;
+    const bus = await busFetch(
+      `/cards/${encodeURIComponent(phoneId)}`);
+    if (bus.status === 401) { sessionExpired(); return; }
+    if (bus.status === 200 && bus.body && bus.body.card) {
+      card = normalizeBusCard(bus.body.card);
+      renderDetail();
+      if (card.status === "live") startPolling();
+      return;
+    }
     const { status: code, body } = await deckFetch(
       `/cards/${encodeURIComponent(phoneId)}`);
     if (code === 401) { sessionExpired(); return; }
@@ -819,12 +1129,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   }
 
   document.addEventListener("visibilitychange", () => {
+    sendPresence();
     if (document.hidden || !pollTimer) return;
     if (mode === "detail") pollDetail();
     else loadList();
   });
 
   function load() {
+    registerPhoneSurface();
     if (mode === "detail") {
       loadDetail();
     } else {

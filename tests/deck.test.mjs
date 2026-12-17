@@ -9,6 +9,8 @@ import {
   parsePolicy, fmtDuration, countdownState, expiryWording,
   validateAnswers, buildAnswerPayload, resolvedWording,
   partitionCards, normalizeExpMs, sessionUsable, APPROVAL_KEY,
+  normalizeBusCard, scheduledLabel, parseStanding,
+  formatStanding, buildBusAnswerPayload,
 } from "../assets/deck.js";
 
 const NOW = Date.parse("2026-12-16T23:30:00Z");
@@ -227,4 +229,74 @@ test("session expiry: epoch secs/ms/iso, missing exp trusts token until 401", ()
   assert.equal(sessionUsable("tok", null, NOW), true);
   assert.equal(sessionUsable("", NOW / 1000 + 600, NOW), false);
   assert.equal(sessionUsable(null, null, NOW), false);
+});
+
+// --- card bus (phases 1-2) ------------------------------------------------
+
+test("normalizeBusCard: pending renders live, via from resolution", () => {
+  const pending = normalizeBusCard({
+    id: "cmd-1", state: "pending", class: "hub.update",
+    scheduled: { surface: "desktop", decision: "yes" },
+  });
+  assert.equal(pending.status, "live");
+  assert.equal(pending.bus, true);
+  assert.equal(pending.approval_class, "hub.update");
+  const resolved = normalizeBusCard({
+    id: "cmd-1", state: "resolved",
+    resolution: { decision: "yes", answered_via: "auto:desktop" },
+  });
+  assert.equal(resolved.status, "resolved");
+  assert.equal(resolved.via, "auto:desktop");
+  assert.equal(resolved.decision, "yes");
+});
+
+test("scheduledLabel: standing answer + objection wording", () => {
+  const card = { scheduled: {
+    surface: "desktop", decision: "yes", at: inSecs(120) } };
+  assert.equal(scheduledLabel(card, NOW),
+    "auto-approves in 2m 00s (desktop standing answer) " +
+    "unless vetoed or escalated");
+  const no = { scheduled: {
+    surface: "phone", decision: "no", at: inSecs(30) } };
+  assert.match(scheduledLabel(no, NOW), /^auto-denies in 30s/);
+  assert.equal(scheduledLabel({}, NOW), "");
+  // countdown uses the scheduled label on bus cards
+  const cd = countdownState(approvalCard({
+    policy: null, scheduled: card.scheduled }), NOW);
+  assert.match(cd.label, /^auto-approves in 2m 00s/);
+});
+
+test("standing parse/format: invalid fails closed to ask", () => {
+  assert.deepEqual(parseStanding("auto-yes:120"),
+    { mode: "auto-yes", secs: 120 });
+  assert.deepEqual(parseStanding("ignore"), { mode: "ignore", secs: 30 });
+  assert.deepEqual(parseStanding("yolo"), { mode: "ask", secs: 30 });
+  assert.equal(formatStanding("auto-no", 45), "auto-no:45");
+  assert.equal(formatStanding("ask", 45), "ask");
+  assert.equal(formatStanding("auto-yes", 99999), "auto-yes:3600");
+});
+
+test("buildBusAnswerPayload: hash-bound signed structure, null signature", () => {
+  const card = approvalCard({ id: "cmd-9" });
+  const payload = buildBusAnswerPayload(card, {
+    [APPROVAL_KEY]: { decision: "yes" },
+  });
+  assert.equal(payload.decision, "yes");
+  assert.equal(payload.card_hash, "deadbeef");
+  assert.deepEqual(payload.signed_answer, {
+    card_id: "cmd-9", card_hash: "deadbeef", decision: "yes",
+    surface: "phone", auth_method: "passcode-session",
+    signature: null,
+  });
+});
+
+test("resolvedWording: bus mechanisms named honestly", () => {
+  assert.match(resolvedWording({ via: "global-allow", decision: "yes" }),
+    /globally allowed/);
+  assert.match(resolvedWording({ via: "auto:desktop", decision: "yes" }),
+    /auto-approved by desktop standing answer/);
+  assert.match(resolvedWording({ via: "auto:phone", decision: "no" }),
+    /auto-denied by phone standing answer/);
+  assert.match(resolvedWording({ via: "veto:phone", decision: "no" }),
+    /vetoed on phone/);
 });
