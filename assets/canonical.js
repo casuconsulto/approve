@@ -146,12 +146,13 @@ export function canonicalUpdateBytes(update) {
 // entries are {program, args, env} with args an argv template of
 // literal strings and typed slot objects (enum/int/path). program,
 // cwd, and path-slot `under` are paths and normalize like grant
-// paths (agent-declared path_normalization); everything else --
-// entry order, argv order, enum values, env names -- is preserved
-// exactly as signed, because reordering any of it would sign a
-// different scope than the one rendered. action/node_id ride along
-// only when the agent's bytes carry action="exec" (the update
-// pattern); a foreign action never survives re-canonicalization,
+// paths (agent-declared path_normalization); entry order, argv
+// order, and enum values are preserved exactly as signed (entry
+// index is meaning), while env names sort+dedup like grant tools
+// (agent canonical_exec_rules, fixture-pinned). action/node_id ride
+// along only when the agent's bytes carry action="exec" (the agent
+// always sends both, update pattern); a foreign action never
+// survives re-canonicalization,
 // so kind-confused bytes refuse instead of rendering.
 function canonicalExecArg(arg, normalize) {
   if (typeof arg === "string") return arg;
@@ -179,7 +180,7 @@ export function canonicalExecBytes(exec, pathMode = "windows") {
     (entry) => ({
       args: (Array.isArray(entry.args) ? entry.args : []).map(
         (arg) => canonicalExecArg(arg, normalize)),
-      env: Array.isArray(entry.env) ? [...entry.env] : entry.env,
+      env: Array.isArray(entry.env) ? sortedDedup(entry.env) : entry.env,
       program: typeof entry.program === "string"
         ? normalize(entry.program) : entry.program,
     }));

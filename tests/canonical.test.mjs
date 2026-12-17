@@ -254,7 +254,7 @@ test("exec fixture vector: exact canonical bytes, hash, challenge", () => {
 });
 
 test("exec canonicalization: order preserved, paths normalized, posix case kept", () => {
-  // entry/argv/enum/env order is scope: never sorted away
+  // entry/argv/enum order is scope: never sorted away; env sorts
   const two = {
     ...EXEC_FIXTURE,
     entries: [
@@ -265,7 +265,7 @@ test("exec canonicalization: order preserved, paths normalized, posix case kept"
   const bytes = canonicalExecBytes(two, "windows");
   assert.ok(bytes.indexOf("b.exe") < bytes.indexOf("a.exe"), bytes);
   assert.ok(bytes.includes('"args":["z","a"]'), bytes);
-  assert.ok(bytes.includes('"env":["ZED","ALPHA"]'), bytes);
+  assert.ok(bytes.includes('"env":["ALPHA","ZED"]'), bytes); // env sorts+dedups
   assert.equal(canonicalExecBytes(JSON.parse(bytes), "windows"), bytes);
   // posix agent: case preserved in program/cwd/under
   const posix = canonicalExecBytes({
@@ -320,4 +320,27 @@ test("interpreter and shell basename detection", () => {
     assert.equal(isShellProgram(p), true, p);
   }
   assert.equal(isShellProgram("python.exe"), false);
+});
+
+test("agent exec fixture vectors: bytes, hash, challenge", () => {
+  assert.ok(fx.exec_vectors.length >= 3, "exec vectors present");
+  for (const v of fx.exec_vectors) {
+    const bytes = canonicalExecBytes(v.exec, v.path_normalization);
+    assert.equal(bytes, v.canonical_bytes, v.name);
+    assert.equal(sha256hex(bytes), v.canonical_sha256, v.name);
+    assert.equal(challenge(bytes, v.nonce_b64url, v.node_id),
+      v.challenge_b64url, v.name);
+    assert.equal(canonicalExecBytes(JSON.parse(bytes), v.path_normalization),
+      bytes, v.name);
+  }
+});
+
+test("agent update fixture vectors: bytes, hash, challenge", () => {
+  for (const v of fx.update_vectors) {
+    const bytes = canonicalUpdateBytes(v.update);
+    assert.equal(bytes, v.canonical_bytes, v.name);
+    assert.equal(sha256hex(bytes), v.canonical_sha256, v.name);
+    assert.equal(challenge(bytes, v.nonce_b64url, v.node_id),
+      v.challenge_b64url, v.name);
+  }
 });
