@@ -11,6 +11,9 @@ import {
   partitionCards, normalizeExpMs, sessionUsable, APPROVAL_KEY,
   normalizeBusCard, scheduledLabel, parseStanding,
   formatStanding, buildBusAnswerPayload,
+  passkeyLoginOptions, passkeyRegisterOptions,
+  buildPasskeyAssertion, buildPasskeyRegistration,
+  b64urlEncodeBytes, b64urlDecodeBytes, PASSKEY_RP_ID,
 } from "../assets/deck.js";
 
 const NOW = Date.parse("2026-12-16T23:30:00Z");
@@ -299,4 +302,68 @@ test("resolvedWording: bus mechanisms named honestly", () => {
     /auto-denied by phone standing answer/);
   assert.match(resolvedWording({ via: "veto:phone", decision: "no" }),
     /vetoed on phone/);
+});
+
+test("buildBusAnswerPayload: passkey session names itself, still unsigned", () => {
+  const card = approvalCard({ id: "cmd-9" });
+  const answers = { [APPROVAL_KEY]: { decision: "yes" } };
+  const payload = buildBusAnswerPayload(card, answers, "passkey-session");
+  assert.equal(payload.signed_answer.auth_method, "passkey-session");
+  assert.equal(payload.signed_answer.signature, null);
+  // unknown methods fail closed to passcode-session
+  assert.equal(
+    buildBusAnswerPayload(card, answers, "whatever")
+      .signed_answer.auth_method,
+    "passcode-session");
+});
+
+test("passkey options: rp, UV required, allow/exclude credentials", () => {
+  const challengeBody = {
+    challenge: b64urlEncodeBytes(new Uint8Array(32).fill(7)),
+    rp_id: PASSKEY_RP_ID,
+    allow_credentials: [b64urlEncodeBytes(new Uint8Array([1, 2, 3]))],
+    exclude_credentials: [b64urlEncodeBytes(new Uint8Array([1, 2, 3]))],
+  };
+  const login = passkeyLoginOptions(challengeBody);
+  assert.equal(login.rpId, "approve.casuconsulto.click");
+  assert.equal(login.userVerification, "required");
+  assert.deepEqual([...login.challenge], Array(32).fill(7));
+  assert.equal(login.allowCredentials.length, 1);
+  assert.deepEqual([...login.allowCredentials[0].id], [1, 2, 3]);
+
+  const register = passkeyRegisterOptions(challengeBody);
+  assert.equal(register.rp.id, "approve.casuconsulto.click");
+  assert.equal(register.attestation, "none");
+  assert.equal(register.authenticatorSelection.userVerification,
+    "required");
+  assert.equal(register.authenticatorSelection.residentKey, "preferred");
+  assert.deepEqual(register.pubKeyCredParams.map((p) => p.alg),
+    [-7, -8, -257]);
+  assert.equal(register.excludeCredentials.length, 1);
+});
+
+test("passkey payload builders: b64url assertion + registration", () => {
+  const cred = {
+    rawId: new Uint8Array([9, 8, 7]).buffer,
+    response: {
+      authenticatorData: new Uint8Array([1]).buffer,
+      clientDataJSON: new Uint8Array([2]).buffer,
+      signature: new Uint8Array([3]).buffer,
+      attestationObject: new Uint8Array([4]).buffer,
+    },
+  };
+  assert.deepEqual(buildPasskeyAssertion(cred), {
+    credential_id: b64urlEncodeBytes(new Uint8Array([9, 8, 7])),
+    authenticator_data: b64urlEncodeBytes(new Uint8Array([1])),
+    client_data_json: b64urlEncodeBytes(new Uint8Array([2])),
+    signature: b64urlEncodeBytes(new Uint8Array([3])),
+  });
+  const registration = buildPasskeyRegistration(cred, "dashboard passkey");
+  assert.equal(registration.attestation_object,
+    b64urlEncodeBytes(new Uint8Array([4])));
+  assert.equal(registration.label, "dashboard passkey");
+  // round trip
+  assert.deepEqual(
+    [...b64urlDecodeBytes(b64urlEncodeBytes(new Uint8Array([255, 0, 128])))],
+    [255, 0, 128]);
 });
