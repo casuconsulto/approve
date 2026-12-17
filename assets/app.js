@@ -13,7 +13,9 @@ import {
 import {
   RelayRefusal, relayErrorHtml, ceremonyErrorHtml, normalizeNotifyCode,
 } from "./errors.js";
-import { initDeck } from "./deck.js";
+import {
+  initDeck, passkeyLoginOptions, buildPasskeyAssertion,
+} from "./deck.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
 const TOOL_VERBS = {
@@ -1144,9 +1146,11 @@ function renderEnrollment(payload, prefilledCode) {
 //
 // push tells oz a proposal exists and opens it on tap; it carries no
 // authority. subscribing needs a one-time code from the local cli
-// (`local-agent approve notify-code`) so the relay only rings devices
-// oz enrolled at the machine. every failure here leaves the approval
-// flow untouched — worst case tacitus keeps sending links in chat.
+// (`local-agent approve notify-code`) — or, since dec 17, a
+// registered dashboard passkey assertion (relay-verified, purpose
+// subscribe) — so the relay only rings devices oz enrolled. the
+// code path stays. every failure here leaves the approval flow
+// untouched — worst case tacitus keeps sending links in chat.
 
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return Promise.resolve(null);
@@ -1169,6 +1173,7 @@ async function fetchVapidKey() {
 function initNotify(params) {
   const card = $("#notify-card");
   const btn = $("#notify-btn");
+  const passkeyBtn = $("#notify-passkey-btn");
   const input = $("#notify-code");
   const say = (html, cls = "") => {
     $("#notify-status").innerHTML =
@@ -1186,7 +1191,7 @@ function initNotify(params) {
   const supported = "serviceWorker" in navigator
     && "PushManager" in window && "Notification" in window;
   if (!supported) {
-    btn.disabled = true; input.disabled = true;
+    btn.disabled = true; passkeyBtn.disabled = true; input.disabled = true;
     say(ios && !standalone
       ? "<strong>add this page to your home screen first.</strong> ios " +
         "only allows push for installed web apps: tap share, then " +
@@ -1198,7 +1203,7 @@ function initNotify(params) {
     return;
   }
   if (Notification.permission === "denied") {
-    btn.disabled = true; input.disabled = true;
+    btn.disabled = true; passkeyBtn.disabled = true; input.disabled = true;
     say("<strong>notifications are blocked for this site.</strong> the " +
       "browser won't ask again from here — unblock notifications for " +
       "approve.casuconsulto.click in browser/site settings, then reload. " +
@@ -1212,7 +1217,7 @@ function initNotify(params) {
       registerServiceWorker(), fetchVapidKey(),
     ]);
     if (fetched.malformed) {
-      btn.disabled = true; input.disabled = true;
+      btn.disabled = true; passkeyBtn.disabled = true; input.disabled = true;
       say("<strong>notifications not available yet.</strong> the relay " +
         "sent a malformed push key. tell tacitus; approving proposals " +
         "is unaffected.", "red");
@@ -1221,7 +1226,7 @@ function initNotify(params) {
     if (fetched.errorStatus && fetched.errorStatus !== 0) {
       // relay push slice not landed (404) or relay error: say so and
       // stop, rather than letting oz burn a code on a dead endpoint.
-      btn.disabled = true; input.disabled = true;
+      btn.disabled = true; passkeyBtn.disabled = true; input.disabled = true;
       say(relayErrorHtml("notify-vapid", fetched.errorStatus), "red");
       return;
     }
@@ -1239,14 +1244,12 @@ function initNotify(params) {
     }
   })();
 
-  btn.addEventListener("click", async () => {
-    const code = normalizeNotifyCode(input.value);
-    if (!code) {
-      say("enter the one-time code from " +
-        "<code>local-agent approve notify-code</code> first.", "red");
-      return;
-    }
+  // shared tail: permission -> push subscription -> relay post.
+  // authorizeFields is {code} or {assertion} (passkey, dec 17);
+  // the relay accepts either, code path unchanged.
+  async function enableNotifications(authorizeFields) {
     btn.disabled = true;
+    passkeyBtn.disabled = true;
     try {
       const permission = await Notification.requestPermission();
       if (permission !== "granted") {
@@ -1290,7 +1293,7 @@ function initNotify(params) {
       const { status: httpCode } = await relayFetch("/page/push/subscribe", {
         method: "POST",
         body: JSON.stringify({
-          code,
+          ...authorizeFields,
           subscription: {
             endpoint: json.endpoint,
             keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
@@ -1313,6 +1316,74 @@ function initNotify(params) {
         ". approving proposals is unaffected.", "red");
     } finally {
       btn.disabled = false;
+      passkeyBtn.disabled = false;
+    }
+  }
+
+  btn.addEventListener("click", async () => {
+    const code = normalizeNotifyCode(input.value);
+    if (!code) {
+      say("enter the one-time code from " +
+        "<code>local-agent approve notify-code</code> first — or " +
+        "use “enable with passkey” if a dashboard passkey is " +
+        "registered.", "red");
+      return;
+    }
+    await enableNotifications({ code });
+  });
+
+  // passkey alternative: relay challenge (purpose subscribe) ->
+  // credentials.get -> assertion rides the subscribe post instead
+  // of a code. only works once a dashboard passkey is registered
+  // (deck settings, after a passcode login); every failure says
+  // the code flow below still works.
+  passkeyBtn.addEventListener("click", async () => {
+    if (!window.PublicKeyCredential) {
+      say("<strong>no passkey support in this browser.</strong> " +
+        "the one-time code below still works.", "red");
+      return;
+    }
+    passkeyBtn.disabled = true;
+    try {
+      let resp;
+      try {
+        resp = await fetch(
+          "https://mcp.casuconsulto.click/deck-cards/v1" +
+          "/passkey/challenge", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ purpose: "subscribe" }),
+          });
+      } catch {
+        resp = null;
+      }
+      const body = resp ? await resp.json().catch(() => null) : null;
+      if (!resp || resp.status !== 200 || !body || !body.challenge) {
+        say("<strong>passkey notifications unavailable</strong> " +
+          "(relay challenge failed). the one-time code below " +
+          "still works.", "red");
+        return;
+      }
+      if (!body.registered) {
+        say("<strong>no passkey registered for the dashboard " +
+          "yet.</strong> log in to deck cards with the passcode, " +
+          "register a passkey in the deck settings, then this " +
+          "button works. the one-time code below works now.", "red");
+        return;
+      }
+      const cred = await navigator.credentials.get({
+        publicKey: passkeyLoginOptions(body),
+      });
+      if (!cred) throw new Error("no credential returned");
+      await enableNotifications({
+        assertion: buildPasskeyAssertion(cred),
+      });
+    } catch (err) {
+      say("<strong>passkey didn't complete</strong> (" +
+        esc((err && err.message) || err) + "). the one-time " +
+        "code below still works.", "red");
+    } finally {
+      passkeyBtn.disabled = false;
     }
   });
 }

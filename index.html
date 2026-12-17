@@ -22,7 +22,7 @@
     <h1>approve<span class="glitch" aria-hidden="true">_</span></h1>
     <p class="sub">local-agent phone approval. the passkey is the credential;
     this page and the relay are plumbing that can drop a message, never forge one.
-    deck cards from the laptop land here too — passcode-gated, nothing signed.</p>
+    deck cards from the laptop land here too — passkey or passcode, nothing signed.</p>
   </header>
 
   <div id="status" role="status" aria-live="polite"></div>
@@ -57,10 +57,12 @@
              autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx"
              inputmode="text">
       <button id="notify-btn" class="primary">enable notifications</button>
+      <button id="notify-passkey-btn" type="button">enable with passkey</button>
       <p class="mut">get a code from the local cli on the laptop:
-      <code>local-agent approve notify-code</code>. the code is what ties
-      this device's subscription to your node; without it the relay
-      won't accept the subscription.</p>
+      <code>local-agent approve notify-code</code> — or use the passkey
+      button once a dashboard passkey is registered (deck cards
+      settings, after a passcode login). either one ties this device's
+      subscription to you; without one the relay won't accept it.</p>
     </div>
 
     <div class="card danger-zone">
