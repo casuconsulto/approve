@@ -316,7 +316,7 @@ test("interpreter and shell basename detection", () => {
     assert.equal(isInterpreterProgram(p), false, p);
   }
   for (const p of ["cmd.exe", "C:\\Windows\\System32\\powershell.exe",
-      "pwsh", "bash", "sh.exe", "wsl.exe", "rundll32.exe"]) {
+      "pwsh", "bash", "sh.exe", "wsl.exe", "rundll32.exe", "/usr/bin/dash", "zsh", "fish"]) {
     assert.equal(isShellProgram(p), true, p);
   }
   assert.equal(isShellProgram("python.exe"), false);

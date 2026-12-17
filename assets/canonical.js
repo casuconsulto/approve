@@ -225,7 +225,10 @@ export function isInterpreterProgram(program) {
 // refuses to render one for signing too, so a relay/agent bug can
 // never dress a general shell up as an allowlist entry.
 const SHELLS = new Set(["cmd", "powershell", "pwsh", "bash", "sh",
-  "wsl", "cscript", "wscript", "mshta", "rundll32", "regsvr32"]);
+  "wsl", "cscript", "wscript", "mshta", "rundll32", "regsvr32",
+  // posix shells mirror the agent list (dash slipped it once:
+  // /bin/sh resolving to dash, phase 3 slice 3 proof).
+  "dash", "ash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh"]);
 export function isShellProgram(program) {
   return SHELLS.has(programBasename(program));
 }
