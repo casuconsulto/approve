@@ -446,9 +446,9 @@ export function passkeyRegisterOptions(challengeBody) {
     rp: { id: challengeBody.rp_id || PASSKEY_RP_ID,
           name: "approve.casuconsulto.click" },
     user: {
-      id: new TextEncoder().encode("oz-dashboard"),
+      id: new TextEncoder().encode("oz-approve"),
       name: "oz",
-      displayName: "oz (dashboard)",
+      displayName: "oz (approve)",
     },
     pubKeyCredParams: [
       { type: "public-key", alg: -7 },    // ES256
@@ -497,9 +497,12 @@ export function buildPasskeyRegistration(cred, label = "") {
 // passkey button sat primary on top, its failure re-rendered the
 // login (wiping the typed passcode), and the passcode form sat
 // below it under a dashboard name. passkey is the secondary path;
-// when the relay says none is registered the button renders
-// disabled with the register-after-passcode-login note instead of
-// inviting a click that can only fail. enter in the passcode
+// when the relay says none is registered the button becomes an
+// enabled register path (dec 18 evening: a greyed-out button read
+// as broken — the registry really was empty, oz's enrolled
+// passkey is the local-agent signing credential, a different rp).
+// tapping it arms pendingRegister and focuses/submits the
+// passcode form; enrollment itself stays session-gated. enter in the passcode
 // field submits the form (real <form> + submit button).
 // passkeyState: "unknown" | "registered" | "unregistered" |
 // "unsupported". message is trusted html from our own wording.
@@ -511,12 +514,13 @@ function escapeAttr(value) {
 
 export function deckLoginPasskeyHtml(passkeyState = "unknown") {
   if (passkeyState === "unregistered") {
-    return `<button id="deck-passkey-login-btn" type="button"
-        disabled>log in with passkey</button>
-      <p class="mut">no passkey registered for approve yet — log
-      in with the passcode above, then register one in the deck
-      settings on the <a href="/">home page</a>. the passcode
-      keeps working either way.</p>`;
+    return `<button id="deck-passkey-register-btn" type="button">
+        register a passkey for approve</button>
+      <p class="mut">no passkey registered for approve yet. this
+      is a separate credential from the local-agent signing
+      passkey — that one can't log in here. tap register, enter
+      the approve passcode above once, and you'll land on the
+      register button. the passcode keeps working either way.</p>`;
   }
   if (passkeyState === "unsupported") {
     return `<button id="deck-passkey-login-btn" type="button"
@@ -707,6 +711,12 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   let passkeyState = window.PublicKeyCredential
     ? "unknown" : "unsupported";
   let passkeyProbing = false;
+  // armed by the register button (or ?register-passkey=1 from a
+  // detail deep link): after the passcode login lands, scroll
+  // straight to the register section instead of leaving oz to
+  // hunt for it below the card list.
+  let pendingRegister = mode === "home"
+    && new URLSearchParams(location.search).has("register-passkey");
 
   async function probePasskeyRegistered() {
     if (passkeyState !== "unknown" || passkeyProbing) return;
@@ -738,6 +748,21 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     if (btn && !btn.disabled) {
       btn.addEventListener("click", () => passkeyLogin(btn));
     }
+    const reg = root.querySelector("#deck-passkey-register-btn");
+    if (reg) {
+      reg.addEventListener("click", () => {
+        pendingRegister = true;
+        const input = root.querySelector("#deck-passcode");
+        const form = root.querySelector("#deck-login-form");
+        if (input && input.value && form) {
+          form.requestSubmit(); // passcode already typed: go
+        } else if (input) {
+          input.focus();
+          status("enter the approve passcode once — then you'll " +
+            "land on the register button.");
+        }
+      });
+    }
   }
 
   async function passkeyLogin(btn) {
@@ -761,8 +786,9 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       if (!body.registered) {
         passkeyState = "unregistered";
         renderLogin("<strong>no passkey registered for approve " +
-          "yet.</strong> log in with the passcode above, then " +
-          "register one in the deck settings on the home page.");
+          "yet.</strong> tap register below and enter the " +
+          "passcode once — the local-agent signing passkey is a " +
+          "different credential and can't log in here.");
         return;
       }
       passkeyState = "registered";
@@ -776,7 +802,7 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       });
       if (login.status === 200 && login.body
           && typeof login.body.token === "string") {
-        saveSession(login.body.token, login.body.exp,
+        saveSession(login.body.token, login.body.expires_at,
           "passkey-session");
         status("");
         load(); // deep link preserved, same as passcode login
@@ -818,8 +844,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
           method: "POST", auth: false, body: { passcode },
         });
         if (code === 200 && body && typeof body.token === "string") {
-          saveSession(body.token, body.exp);
+          saveSession(body.token, body.expires_at);
           status("");
+          if (pendingRegister && mode === "detail") {
+            // register section lives on home; sessionStorage
+            // carries the session across, cards are listed there
+            location.href = "/?register-passkey=1";
+            return;
+          }
           load(); // deep link preserved: same url, same card
           return;
         }
@@ -937,6 +969,26 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       <p class="mut" id="deck-passkey-status"></p>`;
     const statusEl = el.querySelector("#deck-passkey-status");
     const btn = el.querySelector("#deck-register-passkey");
+    if (pendingRegister) {
+      pendingRegister = false;
+      statusEl.textContent = "you're in — tap register and " +
+        "approve the passkey prompt (Bitwarden / this device).";
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    // say whether one is already registered, so a second device
+    // enrollment doesn't read as starting over (or hit a 409
+    // blind). probe failure leaves the button as-is.
+    deckFetch("/passkey/challenge", {
+      method: "POST", auth: false, body: { purpose: "login" },
+    }).then(({ status: code, body }) => {
+      if (code === 200 && body && body.registered
+          && !statusEl.textContent) {
+        statusEl.textContent = "a passkey is already registered " +
+          "for approve login. registering again adds this " +
+          "device/browser as another one.";
+        btn.textContent = "register another passkey for approve";
+      }
+    }).catch(() => {});
     btn.addEventListener("click", async () => {
       if (!window.PublicKeyCredential) {
         statusEl.textContent =
@@ -965,6 +1017,7 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
           body: buildPasskeyRegistration(cred, "approve passkey"),
         });
         if (reg.status === 401) { sessionExpired(); return; }
+        if (reg.status === 200) passkeyState = "registered";
         statusEl.textContent = reg.status === 200
           ? "passkey registered. next login can use “log in with " +
             "passkey”; the passcode still works too."

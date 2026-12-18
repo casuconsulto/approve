@@ -341,6 +341,10 @@ test("passkey options: rp, UV required, allow/exclude credentials", () => {
   assert.deepEqual(register.pubKeyCredParams.map((p) => p.alg),
     [-7, -8, -257]);
   assert.equal(register.excludeCredentials.length, 1);
+  // bitwarden entry must say approve, not dashboard (dec 18)
+  assert.equal(register.user.displayName, "oz (approve)");
+  assert.equal(new TextDecoder().decode(register.user.id),
+    "oz-approve");
 });
 
 test("passkey payload builders: b64url assertion + registration", () => {
@@ -359,10 +363,10 @@ test("passkey payload builders: b64url assertion + registration", () => {
     client_data_json: b64urlEncodeBytes(new Uint8Array([2])),
     signature: b64urlEncodeBytes(new Uint8Array([3])),
   });
-  const registration = buildPasskeyRegistration(cred, "dashboard passkey");
+  const registration = buildPasskeyRegistration(cred, "approve passkey");
   assert.equal(registration.attestation_object,
     b64urlEncodeBytes(new Uint8Array([4])));
-  assert.equal(registration.label, "dashboard passkey");
+  assert.equal(registration.label, "approve passkey");
   // round trip
   assert.deepEqual(
     [...b64urlDecodeBytes(b64urlEncodeBytes(new Uint8Array([255, 0, 128])))],
@@ -386,11 +390,15 @@ test("login: passcode form first/primary, passkey secondary", () => {
   assert.doesNotMatch(html, /dashboard passcode/);
 });
 
-test("login: unregistered passkey disabled with register note", () => {
+test("login: unregistered passkey is an enabled register path", () => {
+  // dec 18 evening: greyed-out read as broken; registry was
+  // genuinely empty (local-agent signing passkey is another rp)
   const html = deckLoginHtml({ passkeyState: "unregistered" });
-  assert.match(html, /id="deck-passkey-login-btn" type="button"\s+disabled/);
+  assert.match(html,
+    /<button id="deck-passkey-register-btn" type="button">/);
+  assert.doesNotMatch(html, /deck-passkey-register-btn"[^>]*disabled/);
   assert.match(html, /no passkey registered for approve yet/);
-  assert.match(html, /log\s+in with the passcode above, then register/);
+  assert.match(html, /separate credential from the local-agent/);
   // passcode form still fully present and submittable
   assert.match(html, /type="submit">log in with passcode/);
   assert.match(deckLoginPasskeyHtml("unsupported"), /disabled/);

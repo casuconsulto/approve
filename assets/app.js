@@ -1500,8 +1500,8 @@ function initNotify(params) {
       }
       if (!body.registered) {
         say("<strong>no passkey registered for approve " +
-          "yet.</strong> log in to deck cards with the passcode, " +
-          "register a passkey in the deck settings, then this " +
+          "yet.</strong> in deck cards above, tap register a " +
+          "passkey and enter the passcode once, then this " +
           "button works. the one-time code below works now.", "red");
         return;
       }
