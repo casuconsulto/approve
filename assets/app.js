@@ -19,6 +19,9 @@ import {
 import {
   initDeck, passkeyLoginOptions, buildPasskeyAssertion,
 } from "./deck.js";
+import {
+  approverCredentialDescriptors, approverRegistryBannerHtml,
+} from "./registries.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
 const TOOL_VERBS = {
@@ -83,6 +86,28 @@ async function getAssertion(challenge, allowCredentials) {
   const cred = await navigator.credentials.get({ publicKey });
   if (!cred) throw new Error("no credential returned");
   return cred;
+}
+// proposal signing is approver-only (registries.js): both
+// registries share this rp, so without allowCredentials the
+// authenticator offers the approve login passkey too, and the
+// laptop refuses it as unenrolled — burning the proposal
+// (dec 18 ssh incident). loadProposal sets this from the agent
+// payload: null = old agent, unknown set, banner warns and oz
+// picks by hand; [] = no approver enrolled, refuse before the
+// ceremony with the enrollment path.
+let proposalApproverDescriptors = null;
+async function signingAssertion(challenge) {
+  if (Array.isArray(proposalApproverDescriptors)
+      && proposalApproverDescriptors.length === 0) {
+    throw new Error("no local-agent approver enrolled on the " +
+      "laptop (approvers.json empty) — an approve login " +
+      "passkey cannot sign proposals. enroll one: elevated " +
+      "cli, local-agent approve enroll --name <name>, enter " +
+      "the one-time code on this page's home screen, confirm " +
+      "the fingerprint in the cli, then re-propose.");
+  }
+  return getAssertion(challenge,
+    proposalApproverDescriptors || undefined);
 }
 // relay failures arrive as RelayRefusal (already worded); everything
 // else in these catch blocks is the passkey ceremony itself.
@@ -227,10 +252,17 @@ async function loadProposal(requestId) {
     return;
   }
   status("");
+  proposalApproverDescriptors =
+    approverCredentialDescriptors(body, b64urlDecode);
   if (isUpdate) renderUpdateProposal(body, parsed);
   else if (isExec) renderExecProposal(body, parsed, pathMode);
   else if (isSsh) renderSshProposal(body, parsed, pathMode, sshFingerprint);
   else renderProposal(body, parsed, pathMode);
+  const registryBanner = approverRegistryBannerHtml(body);
+  if (registryBanner) {
+    $("#proposal").insertAdjacentHTML("afterbegin",
+      `<div class="banner red">${registryBanner}</div>`);
+  }
 }
 
 // field-shape gate for update bytes, on top of the byte-exact
@@ -387,7 +419,7 @@ function renderUpdateProposal(payload, update) {
     try {
       const challenge = await challengeFor(
         payload.canonical_bytes, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -415,7 +447,7 @@ function renderUpdateProposal(payload, update) {
     try {
       const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
       const challenge = await challengeFor(canonical, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -712,7 +744,7 @@ function renderExecProposal(payload, exec, pathMode = "windows") {
     try {
       const challenge = await challengeFor(
         payload.canonical_bytes, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -741,7 +773,7 @@ function renderExecProposal(payload, exec, pathMode = "windows") {
     try {
       const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
       const challenge = await challengeFor(canonical, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -815,7 +847,7 @@ function renderSshProposal(payload, ssh, pathMode = "windows", fingerprint) {
     try {
       const challenge = await challengeFor(
         payload.canonical_bytes, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -844,7 +876,7 @@ function renderSshProposal(payload, ssh, pathMode = "windows", fingerprint) {
     try {
       const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
       const challenge = await challengeFor(canonical, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -1102,7 +1134,7 @@ function renderProposal(payload, grant, pathMode = "windows") {
     try {
       const canonical = canonicalProposalBytes(signed, pathMode);
       const challenge = await challengeFor(canonical, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -1131,7 +1163,7 @@ function renderProposal(payload, grant, pathMode = "windows") {
     try {
       const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
       const challenge = await challengeFor(canonical, nonce, payload.node_id);
-      const cred = await getAssertion(challenge);
+      const cred = await signingAssertion(challenge);
       const { status: code } = await relayFetch(
         "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
         { method: "POST", body: JSON.stringify({
@@ -1174,7 +1206,12 @@ function renderEnrollment(payload, prefilledCode) {
       in the mailbox. submitting again replaces it until the agent collects
       it; the local fingerprint confirmation is the real gate.</div>` : ""}
     <div class="card">
-      <h2>enroll passkey “${esc(payload.key_name)}”</h2>
+      <h2>enroll local-agent approver “${esc(payload.key_name)}”</h2>
+      <p><strong>this is the proposal-signing registry</strong>
+      (approvers.json on the laptop), not the approve login
+      passkey. the key created here is the one that can sign
+      grant/update/exec/ssh proposals; a login passkey saved
+      through deck cards cannot.</p>
       <dl class="scope">
         <dt>node</dt><dd class="mono">${esc(payload.node_id)}</dd>
         <dt>ceremony expires</dt><dd>${esc(fmtTime(payload.expires_at))}
@@ -1187,7 +1224,7 @@ function renderEnrollment(payload, prefilledCode) {
       <input id="enroll-code" type="text" autocomplete="off"
         autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx"
         value="${esc(prefilledCode)}">
-      <button id="enroll-btn" class="primary">register passkey</button>
+      <button id="enroll-btn" class="primary">create approver passkey</button>
       <p class="mut">registering does not activate the key. afterwards the
       cli shows a fingerprint; confirm it there, at the machine, or the key
       cannot approve anything. that step is what makes a relay that raced
@@ -1225,13 +1262,21 @@ function renderEnrollment(payload, prefilledCode) {
       if (!window.PublicKeyCredential) {
         throw new Error("this browser has no passkey support");
       }
-      status("creating passkey — approve on your phone…");
+      status("creating local-agent approver passkey — approve " +
+        "in your authenticator (Bitwarden / phone)…");
       const cred = await navigator.credentials.create({ publicKey: {
-        rp: { id: RP_ID, name: "local-agent approval" },
+        rp: { id: RP_ID,
+              name: "local-agent approver (proposal signing)" },
         user: {
           id: b64urlDecode(payload.user_id_b64url),
-          name: payload.user_name, displayName: payload.user_name,
+          name: payload.user_name,
+          displayName: payload.user_name + " (local-agent approver)",
         },
+        // never re-create an already-enrolled approver
+        // credential; absent on old agents, then no constraint.
+        excludeCredentials:
+          approverCredentialDescriptors(payload, b64urlDecode)
+          || undefined,
         challenge: b64urlDecode(payload.attest_challenge_b64url),
         pubKeyCredParams: [
           { type: "public-key", alg: -7 },
@@ -1263,11 +1308,13 @@ function renderEnrollment(payload, prefilledCode) {
       if (code2 !== 200) throw new RelayRefusal(relayErrorHtml("enrollment-answer", code2));
       clearInterval(timer);
       $("#enrollment").innerHTML = "";
-      status("<strong>registered and test-signed.</strong> the key cannot " +
-        "approve anything yet: go to the elevated cli on the laptop and " +
-        "confirm the fingerprint it shows for “" + esc(payload.key_name) +
-        "”. if that fingerprint is not this ceremony, cancel enrollment " +
-        "there instead.", "ok");
+      status("<strong>approver created and test-signed.</strong> " +
+        "the key cannot approve anything yet: go to the elevated " +
+        "cli on the laptop and confirm the fingerprint it shows " +
+        "for “" + esc(payload.key_name) + "” — only then does it " +
+        "enter approvers.json and become able to sign proposals. " +
+        "if that fingerprint is not this ceremony, cancel " +
+        "enrollment there instead.", "ok");
     } catch (err) {
       status(ceremonyError(err), "red");
       $("#enroll-btn").disabled = false;
@@ -1281,7 +1328,7 @@ function renderEnrollment(payload, prefilledCode) {
 // push tells oz a proposal exists and opens it on tap; it carries no
 // authority. subscribing needs a one-time code from the local cli
 // (`local-agent approve notify-code`) — or, since dec 17, a
-// registered approve passkey assertion (relay-verified, purpose
+// registered approve login passkey assertion (relay-verified, purpose
 // subscribe) — so the relay only rings devices oz enrolled. the
 // code path stays. every failure here leaves the approval flow
 // untouched — worst case tacitus keeps sending links in chat.
@@ -1459,7 +1506,7 @@ function initNotify(params) {
     if (!code) {
       say("enter the one-time code from " +
         "<code>local-agent approve notify-code</code> first — or " +
-        "use “enable with passkey” if an approve passkey is " +
+        "use “enable with approve login passkey” if one is " +
         "registered.", "red");
       return;
     }
@@ -1468,7 +1515,7 @@ function initNotify(params) {
 
   // passkey alternative: relay challenge (purpose subscribe) ->
   // credentials.get -> assertion rides the subscribe post instead
-  // of a code. only works once an approve passkey is registered
+  // of a code. only works once an approve login passkey is registered
   // (deck settings, after a passcode login); every failure says
   // the code flow below still works.
   passkeyBtn.addEventListener("click", async () => {
@@ -1499,10 +1546,12 @@ function initNotify(params) {
         return;
       }
       if (!body.registered) {
-        say("<strong>no passkey registered for approve " +
-          "yet.</strong> in deck cards above, tap register a " +
-          "passkey and enter the passcode once, then this " +
-          "button works. the one-time code below works now.", "red");
+        say("<strong>no approve login passkey registered " +
+          "yet.</strong> in deck cards above, tap register an " +
+          "approve login passkey and enter the passcode once, " +
+          "then this button works. (the local-agent approver " +
+          "key does not work here — different registry.) the " +
+          "one-time code below works now.", "red");
         return;
       }
       const cred = await navigator.credentials.get({

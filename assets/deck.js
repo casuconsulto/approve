@@ -9,8 +9,8 @@
 // auth is the approve service's own passcode against the casu-mcp
 // relay (POST /deck-cards/v1/auth; dec 18 per-service passcodes —
 // APPROVE_PASSCODE_HASH relay-side, legacy shared hash only while
-// unset) — or, since dec 17, a registered approve passkey
-// (POST /deck-cards/v1/passkey/login, relay-
+// unset) — or, since dec 17, a registered approve login
+// passkey (POST /deck-cards/v1/passkey/login, relay-
 // verified; registration bootstrapped from a passcode session).
 // passcode stays as the permanent fallback. either way the relay
 // issues the same short-lived bearer.
@@ -397,13 +397,16 @@ export function buildBusAnswerPayload(card, answers,
   };
 }
 
-// --- pure: approve passkey (dec 17) --------------------------------------
+// --- pure: approve login passkey (dec 17) --------------------------------------
 // relay-verified passkey alongside the passcode: challenge from
 // POST /deck-cards/v1/passkey/challenge, assertion/registration
-// payloads back to the relay. rp is this origin, UV required —
-// same ceremony rules as the local-agent passkey, different
-// credential (registered relay-side, bootstrapped from a
-// passcode session).
+// payloads back to the relay. rp is this origin, UV required.
+// this is the approve LOGIN registry (casu-mcp passkeys.json):
+// it opens the approve session and signs nothing. the
+// local-agent proposal-signing approver is a different
+// credential in a different store (approvers.json on the
+// laptop) under the SAME rp — see assets/registries.js. every
+// label here says "approve login" so the two never blur.
 
 export const PASSKEY_RP_ID = "approve.casuconsulto.click";
 
@@ -447,11 +450,11 @@ export function passkeyRegisterOptions(challengeBody) {
   return {
     challenge: b64urlDecodeBytes(challengeBody.challenge),
     rp: { id: challengeBody.rp_id || PASSKEY_RP_ID,
-          name: "approve.casuconsulto.click" },
+          name: "approve login (deck cards, signs nothing)" },
     user: {
       id: new TextEncoder().encode("oz-approve"),
-      name: "oz",
-      displayName: "oz (approve)",
+      name: "oz (approve login)",
+      displayName: "oz (approve login)",
     },
     pubKeyCredParams: [
       { type: "public-key", alg: -7 },    // ES256
@@ -502,8 +505,10 @@ export function buildPasskeyRegistration(cred, label = "") {
 // below it under a dashboard name. passkey is the secondary path;
 // when the relay says none is registered the button becomes an
 // enabled register path (dec 18 evening: a greyed-out button read
-// as broken — the registry really was empty, oz's enrolled
-// passkey is the local-agent signing credential, a different rp).
+// as broken — the login registry really was empty; oz's
+// enrolled approver is a different credential in a different
+// store under the same rp, which is exactly the conflation
+// assets/registries.js now names everywhere).
 // tapping it arms pendingRegister and focuses/submits the
 // passcode form; enrollment itself stays session-gated. enter in the passcode
 // field submits the form (real <form> + submit button).
@@ -518,23 +523,27 @@ function escapeAttr(value) {
 export function deckLoginPasskeyHtml(passkeyState = "unknown") {
   if (passkeyState === "unregistered") {
     return `<button id="deck-passkey-register-btn" type="button">
-        register a passkey for approve</button>
-      <p class="mut">no passkey registered for approve yet. this
-      is a separate credential from the local-agent signing
-      passkey — that one can't log in here. tap register, enter
-      the approve passcode above once, and you'll land on the
+        register an approve login passkey</button>
+      <p class="mut">no approve login passkey registered yet.
+      this registry is server-side (casu-mcp passkeys.json): it
+      opens deck cards and signs nothing. it is not the
+      local-agent proposal-signing approver (approvers.json on
+      the laptop) — that one can't log in here, and a login
+      passkey can't sign proposals. tap register, enter the
+      approve passcode above once, and you'll land on the
       register button. the passcode keeps working either way.</p>`;
   }
   if (passkeyState === "unsupported") {
     return `<button id="deck-passkey-login-btn" type="button"
-        disabled>log in with passkey</button>
+        disabled>log in with approve login passkey</button>
       <p class="mut">no passkey support in this browser — the
       passcode above is the way in here.</p>`;
   }
   return `<button id="deck-passkey-login-btn" type="button">
-      log in with passkey</button>
-    <p class="mut">or use a registered passkey instead — the
-    passcode above always works too.</p>`;
+      log in with approve login passkey</button>
+    <p class="mut">or use a registered approve login passkey
+    instead — it only opens this session, it signs no
+    proposals. the passcode above always works too.</p>`;
 }
 
 export function deckLoginHtml({ message = "", passkeyState = "unknown",
@@ -544,9 +553,11 @@ export function deckLoginHtml({ message = "", passkeyState = "unknown",
         <p>cards parked on the laptop — approvals and questions —
         answerable here too. log in with the approve passcode
         (its own passcode, not the dashboard's) or a registered
-        passkey. deck answers still sign nothing and cannot mint
-        a grant; the passkey here only opens the approve
-        session.</p>
+        approve login passkey. deck answers still sign nothing
+        and cannot mint a grant; the login passkey here only
+        opens the approve session — signing local-agent
+        proposals takes the separate approver key enrolled on
+        the laptop.</p>
         ${message ? `<div class="banner red">${message}</div>` : ""}
         <form id="deck-login-form">
           <label for="deck-passcode">approve passcode</label>
@@ -788,10 +799,12 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       }
       if (!body.registered) {
         passkeyState = "unregistered";
-        renderLogin("<strong>no passkey registered for approve " +
-          "yet.</strong> tap register below and enter the " +
-          "passcode once — the local-agent signing passkey is a " +
-          "different credential and can't log in here.");
+        renderLogin("<strong>no approve login passkey " +
+          "registered yet.</strong> tap register below and " +
+          "enter the passcode once — the local-agent " +
+          "proposal-signing approver is a different credential " +
+          "(approvers.json on the laptop) and can't log in " +
+          "here, and a login passkey can't sign proposals.");
         return;
       }
       passkeyState = "registered";
@@ -979,14 +992,19 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     const el = root.querySelector("#deck-passkey");
     if (!el || mode !== "home" || !token) return;
     el.innerHTML = `
-      <h3 class="deck-heading">approve passkey</h3>
-      <p class="mut">register this device's passkey for approve
-      login — deck cards, card-bus settings, approval history,
-      and notification setup then take the passkey instead of the
-      passcode. the passcode keeps working as fallback. this is a
-      separate credential from the local-agent signing passkey.</p>
+      <h3 class="deck-heading">approve login passkey</h3>
+      <p class="mut">register this device/authenticator in the
+      approve login registry (server-side, casu-mcp
+      passkeys.json) — deck cards, card-bus settings, approval
+      history, and notification setup then take this passkey
+      instead of the passcode. the passcode keeps working as
+      fallback. <strong>this key signs nothing:</strong> it
+      cannot approve local-agent proposals. that takes the
+      local-agent proposal-signing approver, enrolled on the
+      laptop with <code>local-agent approve enroll</code> and
+      the one-time code card below.</p>
       <button id="deck-register-passkey" class="primary">
-        register passkey for approve login</button>
+        register approve login passkey</button>
       <p class="mut" id="deck-passkey-status"></p>`;
     const statusEl = el.querySelector("#deck-passkey-status");
     const btn = el.querySelector("#deck-register-passkey");
@@ -1004,10 +1022,11 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     }).then(({ status: code, body }) => {
       if (code === 200 && body && body.registered
           && !statusEl.textContent) {
-        statusEl.textContent = "a passkey is already registered " +
-          "for approve login. registering again adds this " +
-          "device/browser as another one.";
-        btn.textContent = "register another passkey for approve";
+        statusEl.textContent = "an approve login passkey is " +
+          "already registered. registering again adds this " +
+          "device/authenticator as another login key — still " +
+          "not a proposal-signing approver.";
+        btn.textContent = "register another approve login passkey";
       }
     }).catch(() => {});
     btn.addEventListener("click", async () => {
@@ -1035,15 +1054,19 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
         if (!cred) throw new Error("no credential returned");
         const reg = await deckFetch("/passkey/register", {
           method: "POST",
-          body: buildPasskeyRegistration(cred, "approve passkey"),
+          body: buildPasskeyRegistration(cred, "approve login passkey"),
         });
         if (reg.status === 401) { sessionExpired(); return; }
         if (reg.status === 200) passkeyState = "registered";
         statusEl.textContent = reg.status === 200
-          ? "passkey registered. next login can use “log in with " +
-            "passkey”; the passcode still works too."
+          ? "approve login passkey registered (server-side " +
+            "registry). next login can use “log in with approve " +
+            "login passkey”; the passcode still works too. " +
+            "this key cannot sign local-agent proposals — " +
+            "enroll an approver on the laptop for that."
           : reg.status === 409
-            ? "that passkey is already registered for approve login."
+            ? "that passkey is already registered in the " +
+              "approve login registry."
             : `registration refused (${reg.status}). passcode ` +
               "login is unaffected.";
       } catch (err) {

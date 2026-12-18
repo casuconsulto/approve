@@ -342,7 +342,7 @@ test("passkey options: rp, UV required, allow/exclude credentials", () => {
     [-7, -8, -257]);
   assert.equal(register.excludeCredentials.length, 1);
   // bitwarden entry must say approve, not dashboard (dec 18)
-  assert.equal(register.user.displayName, "oz (approve)");
+  assert.equal(register.user.displayName, "oz (approve login)");
   assert.equal(new TextDecoder().decode(register.user.id),
     "oz-approve");
 });
@@ -391,14 +391,17 @@ test("login: passcode form first/primary, passkey secondary", () => {
 });
 
 test("login: unregistered passkey is an enabled register path", () => {
-  // dec 18 evening: greyed-out read as broken; registry was
-  // genuinely empty (local-agent signing passkey is another rp)
+  // dec 18 evening: greyed-out read as broken; login registry
+  // was genuinely empty. later dec 18: the inverse conflation —
+  // a login passkey saved here was used to sign an ssh proposal
+  // and refused as unenrolled. labels must name both registries.
   const html = deckLoginHtml({ passkeyState: "unregistered" });
   assert.match(html,
     /<button id="deck-passkey-register-btn" type="button">/);
   assert.doesNotMatch(html, /deck-passkey-register-btn"[^>]*disabled/);
-  assert.match(html, /no passkey registered for approve yet/);
-  assert.match(html, /separate credential from the local-agent/);
+  assert.match(html, /no approve login passkey registered yet/);
+  assert.match(html, /local-agent proposal-signing approver/);
+  assert.match(html, /signs nothing/);
   // passcode form still fully present and submittable
   assert.match(html, /type="submit">log in with passcode/);
   assert.match(deckLoginPasskeyHtml("unsupported"), /disabled/);

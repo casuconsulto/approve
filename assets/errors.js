@@ -106,22 +106,26 @@ export function relayErrorHtml(kind, status) {
           `in chat for a fresh update proposal.`;
       case "enrollment-load":
         return gone("that enrollment ceremony",
-          "ceremonies live 5 minutes. start a fresh one in the elevated " +
-          "local cli (<code>local-agent approve enroll</code>) and open " +
+          "ceremonies live 5 minutes. start a fresh approver " +
+          "enrollment in the elevated local cli " +
+          "(<code>local-agent approve enroll</code>) and open " +
           "the new link.");
       case "enrollment-answer":
-        return `<strong>passkey created, but the ceremony is gone.</strong> ` +
+        return `<strong>approver passkey created, but the ceremony is gone.</strong> ` +
           `it expired, the relay restarted, or it was already answered ` +
-          `and collected — the registration never landed, so this key ` +
-          `cannot approve anything. start a fresh enrollment in the ` +
-          `elevated local cli; the orphan passkey on the phone is inert ` +
+          `and collected — the registration never landed in ` +
+          `approvers.json, so this key cannot approve anything. ` +
+          `start a fresh enrollment in the elevated local cli; ` +
+          `the orphan passkey in the authenticator is inert ` +
           `and can be deleted.`;
       case "enrollment-lookup":
-        return `<strong>no open enrollment for that code.</strong> either ` +
+        return `<strong>no open approver enrollment for that code.</strong> either ` +
           `the code was mistyped, or the ceremony expired (5 minutes), ` +
           `the relay restarted, or it was already answered and collected. ` +
           `check the cli window; if the code is right, start a fresh ` +
-          `ceremony with <code>local-agent approve enroll</code>.`;
+          `ceremony with <code>local-agent approve enroll</code>. ` +
+          `(this code enrolls a proposal-signing approver; the ` +
+          `approve login passkey registers in deck cards instead.)`;
       case "revocation":
         return `<strong>relay has no revocation mailbox (http 404).</strong> ` +
           `the signed revoke-all was not stored, so live grants are still ` +

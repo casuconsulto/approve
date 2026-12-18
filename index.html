@@ -20,9 +20,13 @@
 <main>
   <header>
     <h1>approve<span class="glitch" aria-hidden="true">_</span></h1>
-    <p class="sub">local-agent phone approval. the passkey is the credential;
-    this page and the relay are plumbing that can drop a message, never forge one.
-    deck cards from the laptop land here too — passkey or passcode, nothing signed.</p>
+    <p class="sub">local-agent phone approval. two separate passkey
+    registries live here: the <strong>local-agent proposal-signing
+    approver</strong> (pinned in approvers.json on the laptop — the
+    only key that signs proposals) and the <strong>approve login
+    passkey</strong> (server-side — opens deck cards, signs
+    nothing). this page and the relay are plumbing that can drop a
+    message, never forge one.</p>
   </header>
 
   <div id="status" role="status" aria-live="polite"></div>
@@ -35,40 +39,64 @@
     </div>
 
     <div class="card">
-      <h2>enroll a passkey</h2>
-      <p>start enrollment in the elevated local cli on the laptop
-      (<code>local-agent approve enroll</code>), then type the one-time code it shows.
-      or open the link the cli prints.</p>
+      <h2>enroll a local-agent approver</h2>
+      <p>this is the <strong>proposal-signing</strong> registry
+      (approvers.json on the laptop) — the key that can approve
+      grant/update/exec/ssh proposals. it is <strong>not</strong>
+      the approve login passkey from deck cards; saving a passkey
+      there does not enroll an approver, and the laptop will
+      refuse its signatures as unenrolled.</p>
+      <p>guided flow, in order:</p>
+      <ol>
+        <li>on the laptop, in an elevated window, run
+        <code>local-agent approve enroll --name bitwarden</code>
+        (any name; it labels the key in approvers.json).</li>
+        <li>type the one-time code it shows below (or open the
+        link / scan the qr the cli prints) — within 5 minutes.</li>
+        <li>create the passkey in your authenticator (Bitwarden /
+        phone) and let it test-sign. this creates a <em>new</em>
+        credential, separate from any approve login passkey.</li>
+        <li>back in the cli, confirm the fingerprint it shows.
+        only then is the approver active and able to sign.</li>
+        <li>ask tacitus to re-propose; sign with the approver
+        credential (proposal pages now only offer enrolled
+        approvers).</li>
+      </ol>
       <label for="home-code">one-time code</label>
       <input id="home-code" type="text" autocomplete="off" autocapitalize="none"
              spellcheck="false" placeholder="xxxxx-xxxxx" inputmode="text">
-      <button id="home-enroll-btn" class="primary">find enrollment</button>
+      <button id="home-enroll-btn" class="primary">find approver enrollment</button>
     </div>
 
     <div class="card" id="notify-card">
       <h2>enable notifications</h2>
       <p>a doorbell, nothing more: when tacitus proposes a grant, an update, an exec allowlist, or an ssh shell, this
       device gets a push and tapping it opens the proposal here. the
-      notification carries no authority — approving still takes your
-      passkey, and ignoring it still denies by timeout.</p>
+      notification carries no authority — approving still takes
+      your local-agent approver passkey, and ignoring it still
+      denies by timeout.</p>
       <div id="notify-status" role="status" aria-live="polite"></div>
       <label for="notify-code">one-time code</label>
       <input id="notify-code" type="text" autocomplete="off"
              autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx"
              inputmode="text">
       <button id="notify-btn" class="primary">enable notifications</button>
-      <button id="notify-passkey-btn" type="button">enable with passkey</button>
+      <button id="notify-passkey-btn" type="button">enable with approve login passkey</button>
       <p class="mut">get a code from the local cli on the laptop:
-      <code>local-agent approve notify-code</code> — or use the passkey
-      button once an approve passkey is registered (deck cards
-      above: tap register a passkey, passcode once). either one ties this device's
-      subscription to you; without one the relay won't accept it.</p>
+      <code>local-agent approve notify-code</code> — or use the
+      login-passkey button once an approve login passkey is
+      registered (deck cards above: tap register an approve login
+      passkey, passcode once). the local-agent approver key does
+      not work for this — different registry. either one ties
+      this device's subscription to you; without one the relay
+      won't accept it.</p>
     </div>
 
     <div class="card danger-zone">
       <h2>revoke all grants</h2>
       <p>kills every live grant on the node and cancels any pending request.
-      signed with your passkey; only ever narrows access.</p>
+      signed with your local-agent approver passkey (not the
+      approve login passkey); only ever narrows access.</p>
       <label for="home-node">node id</label>
       <input id="home-node" type="text" autocomplete="off" autocapitalize="none"
              spellcheck="false" placeholder="node name">
@@ -76,9 +104,11 @@
     </div>
 
     <p class="mut">approving a local-agent proposal starts from the link tacitus
-    sends you (<code>?request=…</code>). nothing to sign here without one, on
+    sends you (<code>?request=…</code>) and signs with the
+    local-agent approver key. nothing to sign here without one, on
     purpose: no chat ask, no proposal. deck cards above are the laptop's
-    approval queue mirrored — answering one signs nothing.</p>
+    approval queue mirrored behind the approve login passkey /
+    passcode — answering one signs nothing.</p>
   </section>
 
   <!-- proposal -->

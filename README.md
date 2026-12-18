@@ -10,6 +10,38 @@ travels back through an untrusted relay mailbox
 can drop or delay messages but cannot forge one. the agent verifies every
 signature against the enrolled key before anything issues.
 
+## two passkey registries (dec 18 2026 conflation incident)
+
+same rp (`approve.casuconsulto.click`), different credentials,
+different stores, different authority — the ui labels every
+surface with which registry it touches (`assets/registries.js`
+owns the wording + the ceremony constraint):
+
+- **approve login passkey** — server-side registry, casu-mcp
+  `state/passkeys.json` (deck-cards surface). opens the approve
+  session: deck cards, card-bus settings, approval history,
+  notification setup. signs nothing. registration is
+  passcode/session-gated in this page (deck cards section).
+- **local-agent proposal-signing approver** — laptop registry,
+  `approvers.json` beside the agent config. the only keys that
+  can sign grant/update/exec/ssh proposals and revoke-all.
+  enrollment is the local ceremony below (elevated cli code +
+  fingerprint confirmation at the machine); never remote,
+  never passcode-gated, no signed-enrollment proposal kind —
+  the relay cannot add an approver.
+
+incident: oz saved a Bitwarden passkey through the login
+registration, granted ssh proposal
+`req-20261218-212204-67ec66c9809d` with it, laptop refused
+"assertion from an unenrolled key" — correct refusal, conflated
+ux. fixes: proposal payloads carry `approver_credential_ids`
+(active approvers) and signing ceremonies pass them as
+`allowCredentials`, so the login credential is not offered for
+signing; empty list refuses before the ceremony with the
+enrollment path; absent field (old agent) renders a
+pick-the-approver warning. authenticator prompts name the
+registry too (rp/user display names differ per ceremony).
+
 ## flows
 
 - `/?request=<id>` — render the proposal from its canonical bytes (what oz
@@ -60,12 +92,15 @@ signature against the enrolled key before anything issues.
   from the canonical bytes; deny is the same signed denial. push
   taps open the payload's approve url
   (`?request=<id>`) via `clients.openWindow`, never the pwa root.
-- `/?enroll=<id>` or bare page + one-time code — passkey registration
-  ceremony started in the elevated local cli. code checked against the
-  ceremony hash page-side, register (rpId `approve.casuconsulto.click`,
-  user verification required, algs -7/-8/-257, attestation none), then a
-  test assertion. the key cannot approve until oz confirms its fingerprint
-  in the local cli — that local step is the trust root.
+- `/?enroll=<id>` or bare page + one-time code — local-agent
+  approver enrollment ceremony started in the elevated local cli
+  (bare page card carries the numbered guided flow). code checked
+  against the ceremony hash page-side, create approver passkey
+  (rpId `approve.casuconsulto.click`, user verification required,
+  algs -7/-8/-257, attestation none, existing approvers excluded),
+  then a test assertion. the key cannot approve until oz confirms
+  its fingerprint in the local cli — that local step is the trust
+  root, and only then does it enter approvers.json.
 - bare page — revoke all grants for a node: page-generated nonce, signed
   revoke-all, posted to the relay. only ever narrows access.
 - bare page / `/?notify=1` — enable notifications (phase 2b.1 slice C).
