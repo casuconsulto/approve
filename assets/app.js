@@ -5,11 +5,14 @@
 // widening is not offered and the agent refuses it regardless.
 import {
   RP_ID, ORIGIN, canonicalProposalBytes, canonicalUpdateBytes,
-  canonicalExecBytes, programBasename, isInterpreterProgram,
-  isShellProgram, isDowngradeOrSame, denialCanonicalBytes,
-  revokeCanonicalBytes, challengeInput, b64urlEncode, b64urlDecode,
-  normalizeEnrollCode, normalizeCanonicalPath, rfc3339,
+  canonicalExecBytes, canonicalSshBytes, validateSshFields,
+  sshSummaryProblems, sshKeyFingerprint, programBasename,
+  isInterpreterProgram, isShellProgram, isDowngradeOrSame,
+  denialCanonicalBytes, revokeCanonicalBytes, challengeInput,
+  b64urlEncode, b64urlDecode, normalizeEnrollCode,
+  normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
+import { sshCardHtml } from "./ssh-card.js";
 import {
   RelayRefusal, relayErrorHtml, ceremonyErrorHtml, normalizeNotifyCode,
 } from "./errors.js";
@@ -131,14 +134,16 @@ async function loadProposal(requestId) {
   // a hint that contradicts the bytes is a refusal, not a rendering
   // choice. grants carry no action field; updates carry
   // action="update"; exec bytes carry entries+cwd+job caps (and
-  // action="exec" when the agent includes it). anything else is not
-  // signable here.
+  // action="exec" when the agent includes it); ssh carries
+  // action="ssh". anything else is not signable here, and kind
+  // confusion refuses both ways: a summary naming one kind over
+  // bytes of another never renders.
   const proposalSummary = body.proposal && typeof body.proposal === "object"
     ? body.proposal : {};
   const summaryKinds = [body.kind, proposalSummary.kind]
     .filter((k) => k !== undefined);
-  if (summaryKinds.some(
-      (k) => k !== "grant" && k !== "update" && k !== "exec")) {
+  if (summaryKinds.some((k) => k !== "grant" && k !== "update"
+      && k !== "exec" && k !== "ssh")) {
     problems.push("unknown proposal kind in relay payload");
   }
   if (new Set(summaryKinds).size > 1) {
@@ -149,33 +154,34 @@ async function loadProposal(requestId) {
   const isExec = !!parsed && (parsed.action === "exec"
     || (Array.isArray(parsed.entries) && typeof parsed.cwd === "string"
       && "max_job_seconds" in parsed && "max_concurrent" in parsed));
-  if (parsed && parsed.action !== undefined && !isUpdate && !isExec) {
+  const isSsh = !!parsed && parsed.action === "ssh";
+  const byteKinds = [isUpdate && "update", isExec && "exec",
+    isSsh && "ssh"].filter(Boolean);
+  if (parsed && parsed.action !== undefined && !byteKinds.length) {
     problems.push("canonical action is not a proposal kind this page signs");
   }
-  if (isUpdate && isExec) {
-    problems.push("canonical bytes claim to be both update and exec");
+  if (byteKinds.length > 1) {
+    problems.push("canonical bytes claim to be both "
+      + byteKinds.join(" and "));
   }
-  if (summaryKind === "update" && parsed && !isUpdate) {
-    problems.push("summary says update but canonical bytes are not an update");
+  if (summaryKind !== undefined && parsed) {
+    // grant bytes are the absence of an action kind; every other
+    // summary kind must be the kind the bytes themselves claim.
+    const bytesKind = byteKinds[0] || "grant";
+    if (summaryKind !== bytesKind) {
+      problems.push(`summary says ${summaryKind} but canonical bytes `
+        + `are ${bytesKind === "grant" ? "a grant" : bytesKind}`);
+    }
   }
-  if (summaryKind === "exec" && parsed && !isExec) {
-    problems.push("summary says exec but canonical bytes are not exec");
-  }
-  if (summaryKind === "grant" && (isUpdate || isExec)) {
-    problems.push("summary says grant but canonical bytes are not a grant");
-  }
-  if ((summaryKind === "update" || summaryKind === "exec")
-      && parsed && !isUpdate && !isExec) {
-    // covered above per-kind; kept explicit so a future kind cannot
-    // fall through to the grant renderer by omission.
-    problems.push("canonical bytes do not match the summary kind");
-  }
+  let sshFingerprint = null;
   if (parsed) {
     const recanonicalized = isUpdate
       ? canonicalUpdateBytes(parsed)
       : isExec
         ? canonicalExecBytes(parsed, pathMode)
-        : canonicalProposalBytes(parsed, pathMode);
+        : isSsh
+          ? canonicalSshBytes(parsed, pathMode)
+          : canonicalProposalBytes(parsed, pathMode);
     if (recanonicalized !== body.canonical_bytes) {
       problems.push("page re-canonicalization disagrees with agent bytes");
     }
@@ -189,6 +195,30 @@ async function loadProposal(requestId) {
     }
     if (isUpdate) validateUpdateFields(parsed, body, problems);
     if (isExec) validateExecFields(parsed, body, pathMode, problems);
+    if (isSsh) {
+      problems.push(...validateSshFields(parsed, body.node_id, pathMode));
+      problems.push(...sshSummaryProblems(parsed, body, pathMode));
+      // fingerprint is derived from the signed public_key, never
+      // trusted from the relay: any fingerprint the payload carries
+      // (top level, proposal summary, or inside the summary ssh
+      // object) must match the derived one or nothing renders.
+      sshFingerprint = await sshKeyFingerprint(parsed.public_key);
+      const summarySsh = (body.ssh && typeof body.ssh === "object")
+        ? body.ssh
+        : (proposalSummary.ssh
+            && typeof proposalSummary.ssh === "object")
+          ? proposalSummary.ssh : {};
+      for (const claimed of [body.fingerprint,
+          proposalSummary.fingerprint, summarySsh.fingerprint]) {
+        if (claimed !== undefined && claimed !== sshFingerprint) {
+          problems.push(
+            "summary key fingerprint disagrees with the signed public_key");
+        }
+      }
+      if (!sshFingerprint) {
+        problems.push("ssh key fingerprint could not be derived");
+      }
+    }
   }
   if (problems.length) {
     status("<strong>refusing to render for signing:</strong> " +
@@ -199,6 +229,7 @@ async function loadProposal(requestId) {
   status("");
   if (isUpdate) renderUpdateProposal(body, parsed);
   else if (isExec) renderExecProposal(body, parsed, pathMode);
+  else if (isSsh) renderSshProposal(body, parsed, pathMode, sshFingerprint);
   else renderProposal(body, parsed, pathMode);
 }
 
@@ -720,6 +751,109 @@ function renderExecProposal(payload, exec, pathMode = "windows") {
       if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
       finish("<strong>denial signed and sent.</strong> nothing was " +
         "granted; no program can run under this proposal.");
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      $("#deny-btn").disabled = false;
+    }
+  });
+}
+
+// ssh (phase 3.5): rendered from the canonical bytes only, no
+// narrowing (approve the exact key/user/ttl or deny), red
+// throughout because approving is a full shell as oz. the card
+// html is the pure builder in ssh-card.js (node-tested wording);
+// this binds countdown + sign/deny like exec.
+function renderSshProposal(payload, ssh, pathMode = "windows", fingerprint) {
+  $("#proposal").innerHTML = sshCardHtml(ssh, {
+    nodeId: payload.node_id,
+    proposalExpiresAt: payload.expires_at,
+    canonicalHash: payload.canonical_hash,
+    answered: payload.answered,
+    fingerprint,
+    fmtTime,
+  });
+
+  let expired = false;
+  const deadline = new Date(payload.expires_at).getTime();
+  const tick = () => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    const el = $("#countdown");
+    if (el) el.textContent = left > 0
+      ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`
+      : "expired";
+    if (left <= 0 && !expired) {
+      expired = true;
+      $("#approve-btn").disabled = true;
+      $("#deny-btn").disabled = true;
+      status("<strong>proposal expired.</strong> nothing signed; " +
+        "ask tacitus to propose again.", "red");
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  const nonce = b64urlDecode(payload.nonce_b64url);
+  const finish = (html) => {
+    clearInterval(timer);
+    $("#proposal").innerHTML = "";
+    status(html, "ok");
+  };
+
+  $("#approve-btn").addEventListener("click", async () => {
+    if (expired) return;
+    // kind-confusion guard at the tap, not just at render: this
+    // button only ever signs bytes whose action is "ssh", only the
+    // exact bytes that were cross-checked and rendered, and the
+    // posted ssh object is the one parsed from those canonical
+    // bytes — never the relay summary.
+    if (ssh.action !== "ssh"
+        || canonicalSshBytes(ssh, pathMode) !== payload.canonical_bytes) {
+      status("<strong>refusing to sign:</strong> ssh bytes changed " +
+        "under the page. nothing signed; reload the proposal.", "red");
+      return;
+    }
+    $("#approve-btn").disabled = true;
+    try {
+      const challenge = await challengeFor(
+        payload.canonical_bytes, nonce, payload.node_id);
+      const cred = await getAssertion(challenge);
+      const { status: code } = await relayFetch(
+        "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
+        { method: "POST", body: JSON.stringify({
+          kind: "approval", request_id: payload.request_id,
+          ssh, assertion: assertionOf(cred),
+        }) });
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
+      finish("<strong>ssh signed and sent.</strong> the agent verifies " +
+        "the signature and caps before authorizing exactly this key " +
+        "until " + esc(ssh.expires_at) + ", or refuses loudly in its " +
+        "audit log. tacitus sees the outcome via grant_status.");
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      $("#approve-btn").disabled = false;
+    }
+  });
+
+  $("#deny-btn").addEventListener("click", async () => {
+    if (expired) return;
+    const text = $("#denial-text").value.trim();
+    if (text.length > 512 || /[\u2028\u2029]/.test(text)) {
+      status("denial text too long or contains a line-separator character.", "red");
+      return;
+    }
+    $("#deny-btn").disabled = true;
+    try {
+      const canonical = denialCanonicalBytes(payload.request_id, payload.node_id, text);
+      const challenge = await challengeFor(canonical, nonce, payload.node_id);
+      const cred = await getAssertion(challenge);
+      const { status: code } = await relayFetch(
+        "/page/proposals/" + encodeURIComponent(payload.request_id) + "/response",
+        { method: "POST", body: JSON.stringify({
+          kind: "denial", request_id: payload.request_id,
+          denial_text: text, assertion: assertionOf(cred),
+        }) });
+      if (code !== 200) throw new RelayRefusal(relayErrorHtml("proposal-answer", code));
+      finish("<strong>denial signed and sent.</strong> nothing was " +
+        "granted; no key is authorized and no shell opens.");
     } catch (err) {
       status(ceremonyError(err), "red");
       $("#deny-btn").disabled = false;

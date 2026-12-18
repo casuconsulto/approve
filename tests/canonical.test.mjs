@@ -379,3 +379,180 @@ test("exec drill payload: page bytes == agent pinned bytes", () => {
   assert.equal(canonicalExecBytes(pending, "windows"), pinned);
   assert.equal(canonicalExecBytes(JSON.parse(pinned), "windows"), pinned);
 });
+
+// ssh (phase 3.5 temporary full shell): canonical bytes constructed
+// from the spec section 5 shape -- alphabetical keys {action:"ssh",
+// cwd, expires_at, id, issued_at, issued_by, node_id, public_key,
+// reason, ttl_seconds, user}, cwd windows-normalized (lowercase
+// forward-slash). expected bytes below were built by an independent
+// sorted-key json implementation (python json.dumps sort_keys,
+// compact, no html escaping); the agent side pins the same fixture.
+// if this fails, fix the page, never the vector.
+import {
+  canonicalSshBytes, parseSshEd25519PublicKey,
+  isValidSshEd25519PublicKey, sshKeyFingerprint, validateSshFields,
+  sshSummaryProblems, SSH_TTL_MAX_SECONDS,
+} from "../assets/canonical.js";
+
+const SSH_FIXTURE = {
+  action: "ssh",
+  cwd: "C:\\Users\\oz\\Documents\\Proj",
+  expires_at: "2026-12-18T20:00:00Z",
+  id: "ssh-20261218-190000-a1b2c3",
+  issued_at: "2026-12-18T19:00:00Z",
+  issued_by: "oz-phone-passkey",
+  node_id: "flyusa-32",
+  public_key: "ssh-ed25519 " +
+    "AAAAC3NzaC1lZDI1NTE5AAAAIFEzOVLQU6MAydp2gEC5crfD+DCgNrYhyTxPrfAv9awJ",
+  reason: "sequential debug <multi-step> & fix — next command depends on last output",
+  ttl_seconds: 3600,
+  user: "oz",
+};
+const SSH_CANONICAL =
+  '{"action":"ssh","cwd":"c:/users/oz/documents/proj",' +
+  '"expires_at":"2026-12-18T20:00:00Z",' +
+  '"id":"ssh-20261218-190000-a1b2c3",' +
+  '"issued_at":"2026-12-18T19:00:00Z",' +
+  '"issued_by":"oz-phone-passkey","node_id":"flyusa-32",' +
+  '"public_key":"ssh-ed25519 ' +
+  'AAAAC3NzaC1lZDI1NTE5AAAAIFEzOVLQU6MAydp2gEC5crfD+DCgNrYhyTxPrfAv9awJ",' +
+  '"reason":"sequential debug <multi-step> & fix — next command ' +
+  'depends on last output","ttl_seconds":3600,"user":"oz"}';
+
+test("ssh fixture vector: exact canonical bytes, hash, challenge", () => {
+  const bytes = canonicalSshBytes(SSH_FIXTURE, "windows");
+  assert.equal(bytes, SSH_CANONICAL);
+  assert.equal(sha256hex(bytes),
+    "416989e4f236e52b558192dbab3762ae6c00e2d5d43d6bd41173c4653f22312c");
+  assert.equal(challenge(bytes, "AAECAwQFBgcICQoLDA0ODw", "flyusa-32"),
+    "FKJnmbvaxWIEEII365LlvBN3kooCKxCM347ylyF_hdU");
+  // re-canonicalizing parsed bytes is a fixed point (page renders
+  // and signs from parsed canonical form; the posted ssh object is
+  // parsed from these bytes)
+  assert.equal(canonicalSshBytes(JSON.parse(bytes), "windows"), bytes);
+  // posix agent: cwd case preserved
+  const posix = canonicalSshBytes(
+    { ...SSH_FIXTURE, cwd: "/home/Oz/Proj" }, "posix");
+  assert.ok(posix.includes('"cwd":"/home/Oz/Proj"'), posix);
+  assert.equal(canonicalSshBytes(JSON.parse(posix), "posix"), posix);
+});
+
+test("ssh canonicalization: kind confusion and extra fields refuse", () => {
+  // a foreign action never survives: bytes claiming action=exec
+  // re-canonicalize as ssh, so the page refuses the mismatch
+  const confused = canonicalSshBytes(
+    { ...SSH_FIXTURE, action: "exec" }, "windows");
+  assert.ok(confused.startsWith('{"action":"ssh"'), confused);
+  assert.notEqual(confused,
+    SSH_CANONICAL.replace('"action":"ssh"', '"action":"exec"'));
+  // extra fields are dropped, so non-contract bytes disagree
+  const extra = canonicalSshBytes(
+    { ...SSH_FIXTURE, fingerprint: "SHA256:whatever", shell: "cmd" },
+    "windows");
+  assert.equal(extra, SSH_CANONICAL);
+  // edited scope (key/cwd/ttl/user) changes the bytes
+  for (const edit of [{ ttl_seconds: 7200 }, { user: "admin" },
+      { cwd: "C:\\Users\\oz\\Desktop" }]) {
+    assert.notEqual(
+      canonicalSshBytes({ ...SSH_FIXTURE, ...edit }, "windows"),
+      SSH_CANONICAL);
+  }
+});
+
+test("ssh fingerprint: openssh known vector", async () => {
+  // ssh-keygen -lf on this public key prints exactly this
+  // fingerprint (sha256 of the decoded 51-byte key blob, base64
+  // unpadded); verified against ssh-keygen when the fixture was cut.
+  assert.equal(await sshKeyFingerprint(SSH_FIXTURE.public_key),
+    "SHA256:2iFSwFPx7JCuS3xkCmyWi6/75fGrZ+YWPF9f8f1dH44");
+  const blob = parseSshEd25519PublicKey(SSH_FIXTURE.public_key);
+  assert.equal(blob.length, 51);
+  // independent derivation: node crypto over the decoded blob
+  const digest = createHash("sha256").update(blob).digest("base64")
+    .replace(/=+$/, "");
+  assert.equal("SHA256:" + digest,
+    "SHA256:2iFSwFPx7JCuS3xkCmyWi6/75fGrZ+YWPF9f8f1dH44");
+  assert.equal(await sshKeyFingerprint("ssh-rsa AAAA"), null);
+  assert.equal(await sshKeyFingerprint(null), null);
+});
+
+test("ssh public key parsing: ed25519 only, exact form", () => {
+  assert.equal(isValidSshEd25519PublicKey(SSH_FIXTURE.public_key), true);
+  const b64 = SSH_FIXTURE.public_key.split(" ")[1];
+  for (const bad of [
+    `ssh-rsa ${b64}`,                       // other key type
+    `ecdsa-sha2-nistp256 ${b64}`,
+    `${SSH_FIXTURE.public_key} comment`,    // comment not in signed form
+    `ssh-ed25519  ${b64}`,                  // double space
+    ` ssh-ed25519 ${b64}`,
+    "ssh-ed25519 AAAA",                     // truncated blob
+    `ssh-ed25519 ${b64.slice(0, -4)}`,      // truncated key
+    `ssh-ed25519 ${b64}=`,                  // non-canonical padding
+    `ssh-ed25519 ${b64.replace("A", "!")}`, // not base64
+    // valid base64, right length, wrong inner type string
+    "ssh-ed25519 " + Buffer.from(
+      Buffer.concat([Buffer.from([0, 0, 0, 11]),
+        Buffer.from("ssh-rsa\0\0\0\0"), Buffer.from([0, 0, 0, 32]),
+        Buffer.alloc(32)])).toString("base64"),
+    "", null, undefined, 42,
+  ]) {
+    assert.equal(isValidSshEd25519PublicKey(bad), false, String(bad));
+  }
+});
+
+test("ssh validation: ttl cap, fields, node, cwd, user", () => {
+  const parsed = JSON.parse(SSH_CANONICAL);
+  assert.deepEqual(validateSshFields(parsed, "flyusa-32"), []);
+  assert.equal(SSH_TTL_MAX_SECONDS, 14400);
+  assert.deepEqual(
+    validateSshFields({ ...parsed, ttl_seconds: 14400 }, "flyusa-32"), []);
+  for (const [edit, needle] of [
+    [{ ttl_seconds: 14401 }, "ttl_seconds"],
+    [{ ttl_seconds: 0 }, "ttl_seconds"],
+    [{ ttl_seconds: 3600.5 }, "ttl_seconds"],
+    [{ ttl_seconds: "3600" }, "ttl_seconds"],
+    [{ action: "exec" }, "action"],
+    [{ issued_by: "tacitus" }, "issued_by"],
+    [{ node_id: "other-node" }, "node_id"],
+    [{ cwd: "relative/path" }, "cwd"],
+    [{ cwd: "" }, "cwd"],
+    [{ user: "oz; rm -rf" }, "user"],
+    [{ user: "" }, "user"],
+    [{ reason: "" }, "reason"],
+    [{ public_key: "ssh-rsa AAAA" }, "public_key"],
+    [{ expires_at: "2026-12-18T18:00:00Z" }, "expires_at"],
+    [{ issued_at: "not-a-time" }, "issued_at"],
+  ]) {
+    const problems = validateSshFields({ ...parsed, ...edit }, "flyusa-32");
+    assert.ok(problems.some((p) => p.includes(needle)),
+      `${JSON.stringify(edit)} -> ${problems}`);
+  }
+  // domain\user is a plain windows login, allowed
+  assert.deepEqual(
+    validateSshFields({ ...parsed, user: "FLYUSA\\oz" }, "flyusa-32"), []);
+});
+
+test("ssh summary cross-check: disagreement refuses", () => {
+  const parsed = JSON.parse(SSH_CANONICAL);
+  const payload = { canonical_bytes: SSH_CANONICAL, ssh: { ...parsed } };
+  assert.deepEqual(sshSummaryProblems(parsed, payload), []);
+  // kind discriminator + fingerprint are relay fields, not canonical
+  assert.deepEqual(sshSummaryProblems(parsed, {
+    canonical_bytes: SSH_CANONICAL,
+    proposal: { kind: "ssh", ssh: { ...parsed, kind: "ssh",
+      fingerprint: "SHA256:2iFSwFPx7JCuS3xkCmyWi6/75fGrZ+YWPF9f8f1dH44" } },
+  }), []);
+  // no summary at all: bytes alone render (summary is a hint)
+  assert.deepEqual(
+    sshSummaryProblems(parsed, { canonical_bytes: SSH_CANONICAL }), []);
+  for (const summary of [
+    { ...parsed, ttl_seconds: 14400 },
+    { ...parsed, user: "admin" },
+    { ...parsed, action: "exec" },
+    { ...parsed, node_id: "other-node" },
+  ]) {
+    assert.ok(sshSummaryProblems(parsed,
+      { canonical_bytes: SSH_CANONICAL, ssh: summary }).length,
+      JSON.stringify(summary));
+  }
+});

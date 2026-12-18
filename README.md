@@ -39,7 +39,26 @@ signature against the enrolled key before anything issues.
   shell interpreters refused, and plain not-a-sandbox text (the
   program can do anything the service account can, network included).
   approve posts `{kind: "approval", exec, assertion}`; deny is the
-  same signed denial. push taps open the payload's approve url
+  same signed denial.
+  ssh proposals (phase 3.5, temporary full shell) ride the same
+  link: `kind: "ssh"`, canonical `action: "ssh"` with alphabetical
+  fields action/cwd/expires_at/id/issued_at/issued_by/node_id/
+  public_key/reason/ttl_seconds/user. rendered exact from canonical
+  bytes — no narrowing, approve the exact key/user/ttl or deny —
+  under a red full-user-shell banner (no command parsing, no argv
+  allowlist, no filesystem confinement; scoping is ttl + purpose +
+  audit + key expiry), purpose, ttl + key expiry, cwd labeled
+  declared-intent-not-enforced, login user, key fingerprint derived
+  page-side from the signed public_key (openssh `SHA256:` form,
+  cross-checked against any summary fingerprint), and the transport
+  restrictions (tailnet `from="100.64.0.0/10"`, no agent/port/X11
+  forwarding, sshd `expiry-time`) listed as hygiene, not
+  confinement. page-side validation refuses non-ed25519/malformed
+  keys and ttl over 14400s before any button renders; kind
+  confusion with grant/update/exec refuses both ways. approve posts
+  `{kind: "approval", ssh, assertion}` with the ssh object parsed
+  from the canonical bytes; deny is the same signed denial. push
+  taps open the payload's approve url
   (`?request=<id>`) via `clients.openWindow`, never the pwa root.
 - `/?enroll=<id>` or bare page + one-time code — passkey registration
   ceremony started in the elevated local cli. code checked against the
@@ -140,13 +159,17 @@ version/zip_sha256, pinned by an exact-string fixture test.
 ## deploy
 
 static: `index.html` + `assets/` + `manifest.webmanifest` + `sw.js` +
-`icons/`. vercel project `approve`, prod domain
-approve.casuconsulto.click. deploy from a clean copy (those files +
-.vercel/ linkage only, never .harness/tests/tools):
-
-```
-~/workspace/vercel-cli/node_modules/.bin/vercel deploy --prod --yes --scope ozmos
-```
+`icons/`. prod is the cloudzy box origin (dec 17 2026, vercel out):
+caddy vhost approve.casuconsulto.click, root `/srv/approve-prod/www`,
+sw.js no-store. no deploy-budget registry entry for approve, so
+deploy is the rsync precedent: back up `/srv/approve-prod/www` on
+the box, rsync a clean copy (index.html + assets/ + icons/ +
+manifest.webmanifest + sw.js only, never tests/tools/.vercel) to
+`tacitus@cloud.casuconsulto.click:/srv/approve-prod/www/`,
+`chmod -R a+rX`, then verify https://approve.casuconsulto.click/
+200 and the changed asset live. the box checkout under
+`/srv/approve-prod` may be dirty versus its HEAD from rsync
+deploys — do not pull there without checking status first.
 
 no external fonts (system stacks; google fonts breaks surfaces).
 mobile-first; the phone is the approval device.
