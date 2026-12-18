@@ -14,6 +14,7 @@ import {
   passkeyLoginOptions, passkeyRegisterOptions,
   buildPasskeyAssertion, buildPasskeyRegistration,
   b64urlEncodeBytes, b64urlDecodeBytes, PASSKEY_RP_ID,
+  deckLoginHtml, deckLoginPasskeyHtml,
 } from "../assets/deck.js";
 
 const NOW = Date.parse("2026-12-16T23:30:00Z");
@@ -366,4 +367,43 @@ test("passkey payload builders: b64url assertion + registration", () => {
   assert.deepEqual(
     [...b64urlDecodeBytes(b64urlEncodeBytes(new Uint8Array([255, 0, 128])))],
     [255, 0, 128]);
+});
+
+// dec 18 auth trap: passkey button primary on top + failure
+// re-render wiping the typed passcode read as "passcode stopped
+// working". pin the fixed shape.
+test("login: passcode form first/primary, passkey secondary", () => {
+  const html = deckLoginHtml({ passkeyState: "registered" });
+  const formAt = html.indexOf('id="deck-login-form"');
+  const passkeyAt = html.indexOf('id="deck-passkey-login-btn"');
+  assert.ok(formAt !== -1 && passkeyAt !== -1 && formAt < passkeyAt);
+  // passcode submit is the primary button; enter submits the form
+  assert.match(html, /<button id="deck-login-btn" class="primary"\s+type="submit">log in with passcode<\/button>/);
+  // passkey button is not primary and cannot submit the form
+  assert.match(html, /<button id="deck-passkey-login-btn" type="button">/);
+  assert.doesNotMatch(html, /deck-passkey-login-btn" class="primary"/);
+  assert.match(html, /approve passcode/);
+  assert.doesNotMatch(html, /dashboard passcode/);
+});
+
+test("login: unregistered passkey disabled with register note", () => {
+  const html = deckLoginHtml({ passkeyState: "unregistered" });
+  assert.match(html, /id="deck-passkey-login-btn" type="button"\s+disabled/);
+  assert.match(html, /no passkey registered for approve yet/);
+  assert.match(html, /log\s+in with the passcode above, then register/);
+  // passcode form still fully present and submittable
+  assert.match(html, /type="submit">log in with passcode/);
+  assert.match(deckLoginPasskeyHtml("unsupported"), /disabled/);
+  assert.match(deckLoginPasskeyHtml("unsupported"),
+    /no passkey support in this browser/);
+});
+
+test("login: typed passcode preserved (attr-escaped) on re-render", () => {
+  const html = deckLoginHtml({
+    message: "<strong>passkey refused.</strong>",
+    passkeyState: "registered",
+    passcodeValue: '12"34<5',
+  });
+  assert.match(html, /value="12&quot;34&lt;5"/);
+  assert.match(html, /banner red/);
 });

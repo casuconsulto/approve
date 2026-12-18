@@ -6,9 +6,11 @@
 // answer can mint a grant; local-agent proposals keep their own
 // flows in app.js, untouched.
 //
-// auth is oz's dashboard passcode against the casu-mcp relay
-// (POST /deck-cards/v1/auth) — or, since dec 17, a registered
-// dashboard passkey (POST /deck-cards/v1/passkey/login, relay-
+// auth is the approve service's own passcode against the casu-mcp
+// relay (POST /deck-cards/v1/auth; dec 18 per-service passcodes —
+// APPROVE_PASSCODE_HASH relay-side, legacy shared hash only while
+// unset) — or, since dec 17, a registered approve passkey
+// (POST /deck-cards/v1/passkey/login, relay-
 // verified; registration bootstrapped from a passcode session).
 // passcode stays as the permanent fallback. either way the relay
 // issues the same short-lived bearer.
@@ -392,7 +394,7 @@ export function buildBusAnswerPayload(card, answers,
   };
 }
 
-// --- pure: dashboard passkey (dec 17) --------------------------------------
+// --- pure: approve passkey (dec 17) --------------------------------------
 // relay-verified passkey alongside the passcode: challenge from
 // POST /deck-cards/v1/passkey/challenge, assertion/registration
 // payloads back to the relay. rp is this origin, UV required —
@@ -486,6 +488,74 @@ export function buildPasskeyRegistration(cred, label = "") {
     client_data_json: b64urlEncodeBytes(cred.response.clientDataJSON),
     label,
   };
+}
+
+
+// --- pure: login form shape (dec 18) --------------------------------------
+// the passcode form is first and primary, always: dec 18 oz hit
+// "no passkey registered for dashboard" as a dead end because the
+// passkey button sat primary on top, its failure re-rendered the
+// login (wiping the typed passcode), and the passcode form sat
+// below it under a dashboard name. passkey is the secondary path;
+// when the relay says none is registered the button renders
+// disabled with the register-after-passcode-login note instead of
+// inviting a click that can only fail. enter in the passcode
+// field submits the form (real <form> + submit button).
+// passkeyState: "unknown" | "registered" | "unregistered" |
+// "unsupported". message is trusted html from our own wording.
+
+function escapeAttr(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export function deckLoginPasskeyHtml(passkeyState = "unknown") {
+  if (passkeyState === "unregistered") {
+    return `<button id="deck-passkey-login-btn" type="button"
+        disabled>log in with passkey</button>
+      <p class="mut">no passkey registered for approve yet — log
+      in with the passcode above, then register one in the deck
+      settings on the <a href="/">home page</a>. the passcode
+      keeps working either way.</p>`;
+  }
+  if (passkeyState === "unsupported") {
+    return `<button id="deck-passkey-login-btn" type="button"
+        disabled>log in with passkey</button>
+      <p class="mut">no passkey support in this browser — the
+      passcode above is the way in here.</p>`;
+  }
+  return `<button id="deck-passkey-login-btn" type="button">
+      log in with passkey</button>
+    <p class="mut">or use a registered passkey instead — the
+    passcode above always works too.</p>`;
+}
+
+export function deckLoginHtml({ message = "", passkeyState = "unknown",
+                                passcodeValue = "", wrap = false } = {}) {
+  return `
+      ${wrap ? `<div class="card"><h2>deck cards</h2>` : ""}
+        <p>cards parked on the laptop — approvals and questions —
+        answerable here too. log in with the approve passcode
+        (its own passcode, not the dashboard's) or a registered
+        passkey. deck answers still sign nothing and cannot mint
+        a grant; the passkey here only opens the approve
+        session.</p>
+        ${message ? `<div class="banner red">${message}</div>` : ""}
+        <form id="deck-login-form">
+          <label for="deck-passcode">approve passcode</label>
+          <input id="deck-passcode" type="password"
+            autocomplete="current-password" autocapitalize="none"
+            spellcheck="false" value="${escapeAttr(passcodeValue)}">
+          <button id="deck-login-btn" class="primary"
+            type="submit">log in with passcode</button>
+        </form>
+        <div id="deck-passkey-login">
+          ${deckLoginPasskeyHtml(passkeyState)}
+        </div>
+        <p class="mut">the session lives in this tab's session
+        storage only — it survives switching apps, and is gone when
+        the app fully closes.</p>
+      ${wrap ? "</div>" : ""}`;
 }
 
 // --- dom surface ------------------------------------------------------------
@@ -610,7 +680,7 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     }
     if (code === 503) {
       return "<strong>deck cards not configured on the relay</strong> " +
-        "(503 — no dashboard passcode hash set). desktop answering " +
+        "(503 — no approve passcode hash set). desktop answering " +
         "is unaffected.";
     }
     return `<strong>relay error (${code}).</strong> desktop answering ` +
@@ -628,13 +698,53 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
 
   // passkey login: relay challenge -> credentials.get (UV
   // required, rp approve.casuconsulto.click) -> relay verifies
-  // and issues the same session token as the passcode. any
-  // failure lands back on the form with the passcode wording —
-  // the fallback never goes away.
+  // and issues the same session token as the passcode. secondary
+  // to the passcode form (dec 18): the form renders first and
+  // primary, the relay's registered state is probed on render so
+  // an unregistered passkey shows disabled-with-note instead of
+  // a clickable dead end, and every re-render preserves whatever
+  // passcode is already typed.
+  let passkeyState = window.PublicKeyCredential
+    ? "unknown" : "unsupported";
+  let passkeyProbing = false;
+
+  async function probePasskeyRegistered() {
+    if (passkeyState !== "unknown" || passkeyProbing) return;
+    passkeyProbing = true;
+    try {
+      const { status: code, body } = await deckFetch(
+        "/passkey/challenge", {
+          method: "POST", auth: false, body: { purpose: "login" },
+        });
+      if (code === 200 && body && typeof body.registered === "boolean") {
+        passkeyState = body.registered ? "registered" : "unregistered";
+        // update only the passkey section in place — a full
+        // re-render here is what used to wipe a typed passcode.
+        const el = root.querySelector("#deck-passkey-login");
+        if (el) {
+          el.innerHTML = deckLoginPasskeyHtml(passkeyState);
+          wirePasskeyButton();
+        }
+      }
+      // probe failure: leave the button enabled; clicking retries
+      // and reports, passcode form unaffected either way.
+    } finally {
+      passkeyProbing = false;
+    }
+  }
+
+  function wirePasskeyButton() {
+    const btn = root.querySelector("#deck-passkey-login-btn");
+    if (btn && !btn.disabled) {
+      btn.addEventListener("click", () => passkeyLogin(btn));
+    }
+  }
+
   async function passkeyLogin(btn) {
     if (!window.PublicKeyCredential) {
+      passkeyState = "unsupported";
       renderLogin("<strong>no passkey support in this browser.</strong> " +
-        "log in with the dashboard passcode below.");
+        "log in with the approve passcode above.");
       return;
     }
     btn.disabled = true;
@@ -645,16 +755,17 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
         });
       if (code !== 200 || !body || !body.challenge) {
         renderLogin(relayProblem(code === 200 ? 502 : code) +
-          " the passcode below still works.");
+          " the passcode above still works.");
         return;
       }
       if (!body.registered) {
-        renderLogin("<strong>no passkey registered for dashboard " +
-          "login yet.</strong> log in with the passcode once, then " +
-          "use “register passkey for dashboard login” in the deck " +
-          "settings on the home page.");
+        passkeyState = "unregistered";
+        renderLogin("<strong>no passkey registered for approve " +
+          "yet.</strong> log in with the passcode above, then " +
+          "register one in the deck settings on the home page.");
         return;
       }
+      passkeyState = "registered";
       const cred = await navigator.credentials.get({
         publicKey: passkeyLoginOptions(body),
       });
@@ -673,43 +784,29 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       }
       renderLogin(login.status === 401
         ? "<strong>passkey refused.</strong> try again, or log in " +
-          "with the dashboard passcode below."
-        : relayProblem(login.status) + " the passcode below still works.");
+          "with the approve passcode above."
+        : relayProblem(login.status) + " the passcode above still works.");
     } catch (err) {
       renderLogin("<strong>passkey login didn't complete</strong> (" +
         esc((err && err.message) || err) + "). log in with the " +
-        "dashboard passcode below.");
+        "approve passcode above.");
     }
   }
 
   function renderLogin(message = "") {
     stopTimers();
-    // detail gets its own card; on the bare page the section card
-    // in index.html already frames this.
-    const wrap = mode === "detail";
-    root.innerHTML = `
-      ${wrap ? `<div class="card"><h2>deck cards</h2>` : ""}
-        <p>cards parked on the laptop — approvals and questions —
-        answerable here too. log in with your passkey or the
-        dashboard passcode. deck answers still sign nothing and
-        cannot mint a grant; the passkey here only opens the
-        dashboard session.</p>
-        ${message ? `<div class="banner red">${message}</div>` : ""}
-        <button id="deck-passkey-login-btn" class="primary"
-          type="button">log in with passkey</button>
-        <form id="deck-login-form">
-          <label for="deck-passcode">dashboard passcode</label>
-          <input id="deck-passcode" type="password"
-            autocomplete="current-password" autocapitalize="none"
-            spellcheck="false">
-          <button id="deck-login-btn" type="submit">log in with passcode</button>
-        </form>
-        <p class="mut">the session lives in this tab's session
-        storage only — it survives switching apps, and is gone when
-        the app fully closes.</p>
-      ${wrap ? "</div>" : ""}`;
-    const passkeyBtn = root.querySelector("#deck-passkey-login-btn");
-    passkeyBtn.addEventListener("click", () => passkeyLogin(passkeyBtn));
+    // preserve a typed passcode across re-renders (passkey
+    // failure banners, wrong-passcode retry): same tab, same
+    // device, value oz already typed — wiping it was half the
+    // dec 18 trap.
+    const typed = root.querySelector("#deck-passcode")?.value ?? "";
+    root.innerHTML = deckLoginHtml({
+      message,
+      passkeyState,
+      passcodeValue: typed,
+      wrap: mode === "detail",
+    });
+    wirePasskeyButton();
     root.querySelector("#deck-login-form")
       .addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -728,13 +825,15 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
         }
         btn.disabled = false;
         renderLogin(code === 401
-          ? "<strong>wrong passcode.</strong> try again."
+          ? "<strong>wrong passcode.</strong> try again — this is " +
+            "the approve passcode, not the dashboard's."
           : code === 429
             ? "<strong>too many tries.</strong> wait a bit, then retry."
             : relayProblem(code));
       });
     const input = root.querySelector("#deck-passcode");
     if (input && mode === "detail") input.focus();
+    probePasskeyRegistered();
   }
 
   function sessionExpired() {
@@ -827,14 +926,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     const el = root.querySelector("#deck-passkey");
     if (!el || mode !== "home" || !token) return;
     el.innerHTML = `
-      <h3 class="deck-heading">dashboard passkey</h3>
-      <p class="mut">register this device's passkey for dashboard
+      <h3 class="deck-heading">approve passkey</h3>
+      <p class="mut">register this device's passkey for approve
       login — deck cards, card-bus settings, approval history,
       and notification setup then take the passkey instead of the
       passcode. the passcode keeps working as fallback. this is a
       separate credential from the local-agent signing passkey.</p>
       <button id="deck-register-passkey" class="primary">
-        register passkey for dashboard login</button>
+        register passkey for approve login</button>
       <p class="mut" id="deck-passkey-status"></p>`;
     const statusEl = el.querySelector("#deck-passkey-status");
     const btn = el.querySelector("#deck-register-passkey");
@@ -863,14 +962,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
         if (!cred) throw new Error("no credential returned");
         const reg = await deckFetch("/passkey/register", {
           method: "POST",
-          body: buildPasskeyRegistration(cred, "dashboard passkey"),
+          body: buildPasskeyRegistration(cred, "approve passkey"),
         });
         if (reg.status === 401) { sessionExpired(); return; }
         statusEl.textContent = reg.status === 200
           ? "passkey registered. next login can use “log in with " +
             "passkey”; the passcode still works too."
           : reg.status === 409
-            ? "that passkey is already registered for dashboard login."
+            ? "that passkey is already registered for approve login."
             : `registration refused (${reg.status}). passcode ` +
               "login is unaffected.";
       } catch (err) {

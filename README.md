@@ -92,7 +92,14 @@ signature against the enrolled key before anything issues.
   (phone / desktop / veto window / timeout). `/?deck=<phone_id>`
   deep-links one card (push tap lands there); the bare page lists
   pending (soonest expiry first) plus recently resolved. auth is
-  the dashboard passcode against casu-mcp
+  the approve service's own passcode against casu-mcp
+  (`APPROVE_PASSCODE_HASH` relay-side, dec 18 per-service
+  passcodes; legacy shared hash only while unset). login form is
+  passcode-first/primary with passkey secondary; the relay's
+  registered state is probed on render and an unregistered
+  passkey renders disabled with the register-after-passcode-login
+  note (dec 18: the old passkey-primary layout + re-render wiping
+  the typed passcode read as "passcode stopped working").
   (`mcp.casuconsulto.click/deck-cards/v1`: `POST /auth`,
   `GET /cards[/<phone_id>]`, `POST /cards/<phone_id>/answer|pause`),
   which issues a short-lived bearer kept in **sessionStorage, not

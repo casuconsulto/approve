@@ -1281,7 +1281,7 @@ function renderEnrollment(payload, prefilledCode) {
 // push tells oz a proposal exists and opens it on tap; it carries no
 // authority. subscribing needs a one-time code from the local cli
 // (`local-agent approve notify-code`) — or, since dec 17, a
-// registered dashboard passkey assertion (relay-verified, purpose
+// registered approve passkey assertion (relay-verified, purpose
 // subscribe) — so the relay only rings devices oz enrolled. the
 // code path stays. every failure here leaves the approval flow
 // untouched — worst case tacitus keeps sending links in chat.
@@ -1459,7 +1459,7 @@ function initNotify(params) {
     if (!code) {
       say("enter the one-time code from " +
         "<code>local-agent approve notify-code</code> first — or " +
-        "use “enable with passkey” if a dashboard passkey is " +
+        "use “enable with passkey” if an approve passkey is " +
         "registered.", "red");
       return;
     }
@@ -1468,7 +1468,7 @@ function initNotify(params) {
 
   // passkey alternative: relay challenge (purpose subscribe) ->
   // credentials.get -> assertion rides the subscribe post instead
-  // of a code. only works once a dashboard passkey is registered
+  // of a code. only works once an approve passkey is registered
   // (deck settings, after a passcode login); every failure says
   // the code flow below still works.
   passkeyBtn.addEventListener("click", async () => {
@@ -1499,7 +1499,7 @@ function initNotify(params) {
         return;
       }
       if (!body.registered) {
-        say("<strong>no passkey registered for the dashboard " +
+        say("<strong>no passkey registered for approve " +
           "yet.</strong> log in to deck cards with the passcode, " +
           "register a passkey in the deck settings, then this " +
           "button works. the one-time code below works now.", "red");
