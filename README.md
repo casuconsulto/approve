@@ -137,6 +137,40 @@ signature against the enrolled key before anything issues.
   answers per class (ask/auto-yes/auto-no/ignore + secs),
   global allow classes, min-objection secs — all behind the
   passcode session.
+- approval history + pending explorer (dec 18 2026; ledger
+  spec `~/workspace/specs/approval-history.md`) — bare page,
+  behind the same approve session (the ledger accepts the
+  deck_cards session as the phone surface principal; no
+  second credential). read-only lookback over
+  `GET mcp.casuconsulto.click/approvals/v1/history`: newest
+  first, kind filter server-side, resolution + text search
+  client-side over the merged latest-event-per-id view (the
+  ledger is one row per event, so current state is the
+  highest seq; pending means latest event still pending),
+  load-older pagination via `before`. pending entries render
+  open and link out to where they can still be answered —
+  local-agent proposals to `/?request=<id>` (passkey signing,
+  unchanged), deck/bus cards to `/?deck=<id>`; past entries
+  collapse to a heading row, click expands the audit detail
+  (scope, origin, requested/expires/resolved, answered via,
+  id, seq). no answer/edit/delete controls anywhere in
+  history. loads lazily on first expand.
+  (`assets/history.js` pure half node-tested.)
+
+## interface patterns
+
+expandable settings (oz dec 18 2026 15:13 cst; spec
+`~/workspace/specs/interface-patterns.md`): any settings
+area with more than 2-3 items goes in an expandable area,
+collapsed by default, heading click expands/collapses.
+2-3 items or fewer stay open — no click tax for a lone
+button. native `<details>/<summary>` via
+`assets/ui-patterns.js` `expandableHtml` (keyboard + screen
+reader semantics free, chevron shape cue, never color
+alone). applied here: card bus settings (6 standing-answer
+classes + global allow + min-objection) and the approval
+history explorer collapse; passkey registration, enroll,
+notify, and revoke (≤3 items each) stay open.
 
 error text distinguishes the three failure families: gone (relay 404 —
 expired / relay restarted / already answered, with the next move named),

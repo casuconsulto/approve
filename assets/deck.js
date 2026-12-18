@@ -29,6 +29,9 @@
 // and word answers the same way; node tests import it directly.
 // the dom half only runs from initDeck(), called by app.js.
 
+import { expandableHtml } from "./ui-patterns.js";
+import { HISTORY_API, initHistoryExplorer } from "./history.js";
+
 export const DECK_API = "https://mcp.casuconsulto.click/deck-cards/v1";
 // card bus (phases 1-2, dec 16 2026): surfaces answer on the
 // bus; the build-91 deck relay above stays the fallback when
@@ -938,13 +941,31 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     let el = root.querySelector("#deck-list");
     if (!el) {
       root.innerHTML =
-        `<div id="deck-list"></div><div id="deck-passkey"></div>` +
+        `<div id="deck-list"></div><div id="deck-history"></div>` +
+        `<div id="deck-passkey"></div>` +
         `<div id="deck-settings"></div>`;
       el = root.querySelector("#deck-list");
+      renderHistory();
       renderPasskeySettings();
       renderSettings();
     }
     return el;
+  }
+
+  // --- approval history explorer (read-only) -------------------------------
+  // past + pending approvals from the casu-mcp ledger, behind
+  // this same approve session (the ledger accepts the
+  // deck_cards session as the phone surface). expandable per
+  // the interface pattern; loads lazily on first expand.
+  function renderHistory() {
+    const el = root.querySelector("#deck-history");
+    if (!el || mode !== "home" || !token) return;
+    initHistoryExplorer({
+      el,
+      esc,
+      fetchHistory: (path) => apiFetch(HISTORY_API, path),
+      onUnauthorized: sessionExpired,
+    });
   }
 
   // --- passkey registration (logged-in settings) ---------------------------
@@ -1072,8 +1093,13 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
         <span class="mut">secs</span>
       </div>`;
     };
-    el.innerHTML = `
-      <h3 class="deck-heading">card bus settings</h3>
+    // expandable per the interface pattern (oz dec 18): more
+    // than 2-3 settings items, so collapsed behind its
+    // heading until clicked.
+    el.innerHTML = expandableHtml({
+      heading: "card bus settings",
+      esc,
+      bodyHtml: `
       <p class="mut">standing answers from this phone: a present
       surface's auto-yes/auto-no schedules a veto window; any
       present surface can veto or escalate; silence consents.
@@ -1099,7 +1125,8 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       notification only. grant classes can never be allowed.</p>
       <button id="deck-save-global" class="primary">
         save global allow</button>
-      <p class="mut" id="deck-settings-status"></p>`;
+      <p class="mut" id="deck-settings-status"></p>`,
+    });
     const statusEl = el.querySelector("#deck-settings-status");
     el.querySelector("#deck-save-phone-policy")
       .addEventListener("click", async () => {

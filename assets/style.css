@@ -145,3 +145,45 @@ a.deck-item:active { border-color: var(--green); }
 .deck-setting select, .deck-setting input { width: auto; }
 .deck-setting input[type="text"] { flex: 2 1 12rem; }
 .deck-setting input[type="number"] { width: 6rem; }
+
+/* expandable areas (interface pattern, oz dec 18 2026): settings
+   with more than 2-3 items collapse behind their heading; the
+   heading click expands. chevron shape + rotation carry the
+   state, never color alone. */
+.expandable { margin: 1rem 0; }
+.expandable-heading {
+  display: flex; align-items: center; gap: .5rem;
+  min-height: 48px; cursor: pointer; list-style: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.expandable-heading::-webkit-details-marker { display: none; }
+.expandable-heading .deck-heading { margin: 0; flex: 1; }
+.expandable-chevron {
+  color: var(--muted); font-size: 1.1rem; line-height: 1;
+  transition: transform .15s ease;
+}
+.expandable[open ] > .expandable-heading .expandable-chevron {
+  transform: rotate(90deg);
+}
+.expandable-heading:active .deck-heading { color: var(--green); }
+
+/* approval history explorer: read-only audit list */
+.history-filters { display: flex; flex-wrap: wrap; gap: .5rem; }
+.history-filters label { flex: 1 1 9rem; margin-top: .5rem; }
+.history-entry { margin: .5rem 0; }
+.history-entry.pending { border-color: var(--amber); }
+details.history-entry > summary { cursor: pointer; list-style: none; }
+details.history-entry > summary::-webkit-details-marker { display: none; }
+.history-summary .deck-item-title::after {
+  content: " ▸"; color: var(--muted);
+}
+details.history-entry[open ] .history-summary .deck-item-title::after {
+  content: " ▾";
+}
+.history-detail dd { word-break: break-all; }
+.history-open {
+  display: block; min-height: 52px; margin-top: .75rem;
+  padding: .7rem 1rem; border: 2px solid var(--green);
+  border-radius: 6px; background: #14401a; color: #eaffea;
+  font-weight: 600; text-align: center; text-decoration: none;
+}
