@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   LOGIN_REGISTRY, APPROVER_REGISTRY, REGISTRY_SEPARATION_NOTE,
+  PASSKEY_TRANSPORTS, DEVICE_BOUND_NOTE,
   approverCredentialDescriptors, approverRegistryBannerHtml,
 } from "../assets/registries.js";
 import { deckLoginHtml, passkeyRegisterOptions } from "../assets/deck.js";
@@ -45,6 +46,12 @@ test("approver descriptors: absent field is null (old agent), " +
   assert.equal(out[0].type, "public-key");
   assert.deepEqual([...out[0].id], [...decode("abc")]);
   assert.deepEqual([...out[1].id], [...decode("def")]);
+  // signing descriptors carry [internal, hybrid] too, so a
+  // desktop proposal ceremony can reach the phone credential
+  // cross-device instead of only offering this-device keys
+  assert.deepEqual(PASSKEY_TRANSPORTS, ["internal", "hybrid"]);
+  assert.deepEqual(out[0].transports, ["internal", "hybrid"]);
+  assert.deepEqual(out[1].transports, ["internal", "hybrid"]);
 });
 
 test("banner: silent when constrained, enroll path when empty, " +
@@ -82,4 +89,28 @@ test("login registration names itself in the authenticator", () => {
   assert.match(opts.rp.name, /approve login/);
   assert.match(opts.user.displayName, /approve login/);
   assert.doesNotMatch(opts.rp.name, /local-agent/);
+});
+
+test("device-bound note: desktop platform key invisible on phone, " +
+     "one phone enrollment is the fix", () => {
+  assert.match(DEVICE_BOUND_NOTE, /desktop platform authenticator/);
+  assert.match(DEVICE_BOUND_NOTE, /cannot detect or use it/);
+  assert.match(DEVICE_BOUND_NOTE, /enroll once on the phone/);
+  assert.match(DEVICE_BOUND_NOTE, /cross-device \(qr\)/);
+});
+
+test("app.js approver enrollment shape: residentKey required, " +
+     "narrow rp, transports on the test assertion", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const app = await readFile(
+    new URL("../assets/app.js", import.meta.url), "utf8");
+  assert.match(app, /residentKey: "required"/);
+  assert.doesNotMatch(app, /residentKey: "preferred"/);
+  // signing rp stays the narrow approve host (local-agent pins
+  // it; apex would let any sibling subdomain drive signing)
+  assert.match(app, /rp: \{ id: RP_ID,/);
+  assert.doesNotMatch(app, /rp: \{ id: "casuconsulto\.click"/);
+  assert.match(app, /transports: \[\.\.\.PASSKEY_TRANSPORTS\]/);
+  // no silent authenticatorAttachment tightening either way
+  assert.doesNotMatch(app, /authenticatorAttachment:/);
 });

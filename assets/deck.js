@@ -425,10 +425,17 @@ export function b64urlDecodeBytes(text) {
   return Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
 }
 
+// transports ride every descriptor (oz dec 20 shared-auth
+// shape): the casu-mcp legacy challenge returns credential ids
+// only, stripping the transports webauthn.py stored, so without
+// this the browser is never told hybrid is allowed and desktop
+// loses the cross-device qr offer. internal = this device /
+// synced credential manager, hybrid = phone as authenticator.
 function credentialDescriptors(ids) {
   return (Array.isArray(ids) ? ids : [])
     .filter((id) => typeof id === "string" && id !== "")
-    .map((id) => ({ type: "public-key", id: b64urlDecodeBytes(id) }));
+    .map((id) => ({ type: "public-key", id: b64urlDecodeBytes(id),
+      transports: ["internal", "hybrid"] }));
 }
 
 // navigator.credentials.get options from a relay challenge body.
@@ -445,7 +452,10 @@ export function passkeyLoginOptions(challengeBody) {
 
 // navigator.credentials.create options: attestation none (the
 // relay parses the COSE key out of authData itself), resident
-// key preferred so login can discover it, UV required.
+// key required (oz dec 20 shared-auth shape: discoverable /
+// synced, one credential everywhere, no per-device copy), UV
+// required. rp id comes from the server challenge body — see
+// the rp audit in assets/registries.js before touching it.
 export function passkeyRegisterOptions(challengeBody) {
   return {
     challenge: b64urlDecodeBytes(challengeBody.challenge),
@@ -462,7 +472,7 @@ export function passkeyRegisterOptions(challengeBody) {
       { type: "public-key", alg: -257 },  // RS256
     ],
     authenticatorSelection: {
-      residentKey: "preferred",
+      residentKey: "required",
       userVerification: "required",
     },
     attestation: "none",
@@ -485,13 +495,28 @@ export function buildPasskeyAssertion(cred) {
   };
 }
 
-// registration credential -> relay payload.
+// registration credential -> relay payload. transports from
+// getTransports() ride along so casu-mcp stores them
+// (webauthn.py finish_enrollment; the legacy translator already
+// forwards body.transports) and later allowCredentials can
+// preserve them end to end — dropping them here was the break
+// in that chain. absent/throwing getTransports sends none; the
+// login descriptors above still declare [internal, hybrid].
 export function buildPasskeyRegistration(cred, label = "") {
+  let transports = [];
+  try {
+    const got = cred.response.getTransports
+      ? cred.response.getTransports() : [];
+    if (Array.isArray(got)) {
+      transports = got.filter((t) => typeof t === "string" && t);
+    }
+  } catch { /* authenticator would not say; store none */ }
   return {
     credential_id: b64urlEncodeBytes(cred.rawId),
     attestation_object: b64urlEncodeBytes(
       cred.response.attestationObject),
     client_data_json: b64urlEncodeBytes(cred.response.clientDataJSON),
+    transports,
     label,
   };
 }
@@ -531,7 +556,11 @@ export function deckLoginPasskeyHtml(passkeyState = "unknown") {
       the laptop) — that one can't log in here, and a login
       passkey can't sign proposals. tap register, enter the
       approve passcode above once, and you'll land on the
-      register button. the passcode keeps working either way.</p>`;
+      register button. the passcode keeps working either way.
+      enroll in an authenticator this device can reach (phone,
+      or a synced one like bitwarden) — a desktop platform
+      passkey (e.g. windows hello) is invisible to this
+      phone.</p>`;
   }
   if (passkeyState === "unsupported") {
     return `<button id="deck-passkey-login-btn" type="button"
@@ -543,7 +572,12 @@ export function deckLoginPasskeyHtml(passkeyState = "unknown") {
       log in with approve login passkey</button>
     <p class="mut">or use a registered approve login passkey
     instead — it only opens this session, it signs no
-    proposals. the passcode above always works too.</p>`;
+    proposals. the passcode above always works too. if the
+    prompt offers no key on this phone, the registered one may
+    be desktop platform-bound (e.g. windows hello): that
+    credential cannot be detected here — log in with the
+    passcode and enroll once on the phone (or in a synced
+    authenticator) under settings below.</p>`;
 }
 
 export function deckLoginHtml({ message = "", passkeyState = "unknown",
@@ -984,7 +1018,7 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   // --- passkey registration (logged-in settings) ---------------------------
   // one-time enrollment, gated by the existing session (passcode
   // the first time): relay challenge -> credentials.create
-  // (attestation none, UV required, resident key preferred) ->
+  // (attestation none, UV required, resident key required) ->
   // relay stores the public key. after this, "log in with
   // passkey" and the notify passkey button work; the passcode
   // stays as fallback either way.
@@ -993,12 +1027,18 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     if (!el || mode !== "home" || !token) return;
     el.innerHTML = `
       <h3 class="deck-heading">approve login passkey</h3>
-      <p class="mut">register this device/authenticator in the
+      <p class="mut">register an approve login passkey in the
       approve login registry (server-side, casu-mcp
       passkeys.json) — deck cards, card-bus settings, approval
       history, and notification setup then take this passkey
       instead of the passcode. the passcode keeps working as
-      fallback. <strong>this key signs nothing:</strong> it
+      fallback. one synced credential is the goal, not a copy
+      per device: enroll in an authenticator this device can
+      reach (phone, or a synced one like bitwarden) — a desktop
+      platform passkey (e.g. windows hello) lives on that
+      desktop only and this phone cannot detect it, so one
+      phone enrollment is what makes login work here.
+      <strong>this key signs nothing:</strong> it
       cannot approve local-agent proposals. that takes the
       local-agent proposal-signing approver, enrolled on the
       laptop with <code>local-agent approve enroll</code> and
@@ -1023,10 +1063,14 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
       if (code === 200 && body && body.registered
           && !statusEl.textContent) {
         statusEl.textContent = "an approve login passkey is " +
-          "already registered. registering again adds this " +
-          "device/authenticator as another login key — still " +
-          "not a proposal-signing approver.";
-        btn.textContent = "register another approve login passkey";
+          "already registered. if this device can already use " +
+          "it (synced authenticator), no new enrollment is " +
+          "needed — registering again is only for a credential " +
+          "this device can reach when the existing one is " +
+          "desktop platform-bound. still not a " +
+          "proposal-signing approver.";
+        btn.textContent =
+          "register a login passkey this device can use";
       }
     }).catch(() => {});
     btn.addEventListener("click", async () => {

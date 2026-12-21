@@ -21,6 +21,7 @@ import {
 } from "./deck.js";
 import {
   approverCredentialDescriptors, approverRegistryBannerHtml,
+  PASSKEY_TRANSPORTS, DEVICE_BOUND_NOTE,
 } from "./registries.js";
 
 const RELAY = "https://mcp.casuconsulto.click/local-agent/relay/v1";
@@ -82,7 +83,17 @@ async function getAssertion(challenge, allowCredentials) {
   const publicKey = {
     challenge, rpId: RP_ID, userVerification: "required", timeout: 120000,
   };
-  if (allowCredentials) publicKey.allowCredentials = allowCredentials;
+  if (allowCredentials) {
+    // transports on every descriptor (oz dec 20 shared-auth
+    // shape): internal + hybrid, so desktop ceremonies offer
+    // the cross-device qr path. a caller-supplied transports
+    // list is preserved as-is.
+    publicKey.allowCredentials = allowCredentials.map((d) => ({
+      ...d,
+      transports: Array.isArray(d.transports) && d.transports.length
+        ? d.transports : [...PASSKEY_TRANSPORTS],
+    }));
+  }
   const cred = await navigator.credentials.get({ publicKey });
   if (!cred) throw new Error("no credential returned");
   return cred;
@@ -104,7 +115,8 @@ async function signingAssertion(challenge) {
       "passkey cannot sign proposals. enroll one: elevated " +
       "cli, local-agent approve enroll --name <name>, enter " +
       "the one-time code on this page's home screen, confirm " +
-      "the fingerprint in the cli, then re-propose.");
+      "the fingerprint in the cli, then re-propose. " +
+      DEVICE_BOUND_NOTE);
   }
   return getAssertion(challenge,
     proposalApproverDescriptors || undefined);
@@ -1220,6 +1232,9 @@ function renderEnrollment(payload, prefilledCode) {
       <p>type the one-time code from the elevated local cli. the page checks
       it against the ceremony hash before your phone creates anything, then
       registers the passkey and proves it with a test signature.</p>
+      <p class="mut">${esc(DEVICE_BOUND_NOTE)} for signing, that
+      means: create this approver on the phone (or in a synced
+      authenticator) if the phone is what signs proposals.</p>
       <label for="enroll-code">one-time code</label>
       <input id="enroll-code" type="text" autocomplete="off"
         autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx"
@@ -1284,7 +1299,15 @@ function renderEnrollment(payload, prefilledCode) {
           { type: "public-key", alg: -257 },
         ],
         authenticatorSelection: {
-          userVerification: "required", residentKey: "preferred",
+          // residentKey required (oz dec 20 shared-auth shape).
+          // discoverable is not synced: backup eligibility stays
+          // the authenticator's choice, and no
+          // authenticatorAttachment restriction is added or
+          // removed here — a synced authenticator approver was
+          // already allowed, a platform one stays allowed, UV
+          // required and the narrow approve rp are unchanged.
+          // see the audit in assets/registries.js.
+          userVerification: "required", residentKey: "required",
         },
         attestation: "none",
         timeout: 120000,
@@ -1293,7 +1316,8 @@ function renderEnrollment(payload, prefilledCode) {
       status("passkey created — now the test signature…");
       const test = await getAssertion(
         b64urlDecode(payload.test_challenge_b64url),
-        [{ type: "public-key", id: cred.rawId }]);
+        [{ type: "public-key", id: cred.rawId,
+           transports: [...PASSKEY_TRANSPORTS] }]);
       const { status: code2 } = await relayFetch(
         "/page/enrollments/" + encodeURIComponent(payload.enrollment_id) + "/response",
         { method: "POST", body: JSON.stringify({

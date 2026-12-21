@@ -331,16 +331,26 @@ test("passkey options: rp, UV required, allow/exclude credentials", () => {
   assert.deepEqual([...login.challenge], Array(32).fill(7));
   assert.equal(login.allowCredentials.length, 1);
   assert.deepEqual([...login.allowCredentials[0].id], [1, 2, 3]);
+  // oz dec 20 shared-auth shape: transports preserved on every
+  // descriptor so desktop offers cross-device qr (hybrid)
+  assert.deepEqual(login.allowCredentials[0].transports,
+    ["internal", "hybrid"]);
 
   const register = passkeyRegisterOptions(challengeBody);
   assert.equal(register.rp.id, "approve.casuconsulto.click");
   assert.equal(register.attestation, "none");
   assert.equal(register.authenticatorSelection.userVerification,
     "required");
-  assert.equal(register.authenticatorSelection.residentKey, "preferred");
+  // residentKey required, not preferred: discoverable/synced,
+  // one credential everywhere, no per-device copy
+  assert.equal(register.authenticatorSelection.residentKey, "required");
+  assert.equal(
+    register.authenticatorSelection.authenticatorAttachment, undefined);
   assert.deepEqual(register.pubKeyCredParams.map((p) => p.alg),
     [-7, -8, -257]);
   assert.equal(register.excludeCredentials.length, 1);
+  assert.deepEqual(register.excludeCredentials[0].transports,
+    ["internal", "hybrid"]);
   // bitwarden entry must say approve, not dashboard (dec 18)
   assert.equal(register.user.displayName, "oz (approve login)");
   assert.equal(new TextDecoder().decode(register.user.id),
@@ -367,6 +377,21 @@ test("passkey payload builders: b64url assertion + registration", () => {
   assert.equal(registration.attestation_object,
     b64urlEncodeBytes(new Uint8Array([4])));
   assert.equal(registration.label, "approve passkey");
+  // no getTransports on this mock: sends none, never invents
+  assert.deepEqual(registration.transports, []);
+  // transports preserved end to end when the authenticator says
+  const withTransports = buildPasskeyRegistration({
+    rawId: cred.rawId,
+    response: { ...cred.response,
+      getTransports: () => ["internal", "hybrid", 42, ""] },
+  }, "approve passkey");
+  assert.deepEqual(withTransports.transports, ["internal", "hybrid"]);
+  const throwing = buildPasskeyRegistration({
+    rawId: cred.rawId,
+    response: { ...cred.response,
+      getTransports: () => { throw new Error("nope"); } },
+  }, "approve passkey");
+  assert.deepEqual(throwing.transports, []);
   // round trip
   assert.deepEqual(
     [...b64urlDecodeBytes(b64urlEncodeBytes(new Uint8Array([255, 0, 128])))],

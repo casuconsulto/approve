@@ -82,6 +82,11 @@ test("ceremony errors are phone-side, never relay/expiry", () => {
     Object.assign(new Error("x"), { name: "NotAllowedError" }));
   assert.match(cancelled, /cancelled or timed out/);
   assert.match(cancelled, /nothing reached the relay/);
+  // empty prompt on the phone names the desktop platform-bound
+  // trap and the one-phone-enrollment fix
+  assert.match(cancelled, /desktop platform-bound/);
+  assert.match(cancelled, /cannot detect it/);
+  assert.match(cancelled, /one enrollment on the phone/);
 
   const generic = ceremonyErrorHtml(
     Object.assign(new Error("<script>"), { name: "WeirdError" }));

@@ -28,6 +28,59 @@
 // log in here. proposal ceremonies pass allowCredentials from
 // the agent payload (approver_credential_ids) so the login
 // credential is not even offered for signing.
+//
+// passkey shape audit (oz dec 20 2026, shared-auth rule: resident
+// key required, transports [internal, hybrid] preserved end to
+// end, rp casuconsulto.click, no per-device enrollment copy):
+// both registries now enroll residentKey "required" and every
+// credential descriptor this page builds carries transports
+// [internal, hybrid], so a desktop ceremony can offer the
+// cross-device (qr / phone) path instead of only this-device.
+// rp is the deliberate exception, assessed per registry:
+//   - approver (signing): rp stays approve.casuconsulto.click,
+//     NOT the apex. local-agent webauthn.go pins the narrow rp
+//     and its tests refuse an apex rpIdHash: with the apex, any
+//     sibling subdomain could drive a signing ceremony and phish
+//     a signature over attacker-chosen challenge bytes. moving
+//     it would weaken the trust root and orphan every enrolled
+//     approver. residentKey required does not weaken it either:
+//     discoverable is not synced — backup eligibility is the
+//     authenticator's choice, no authenticatorAttachment
+//     restriction exists today (a synced Bitwarden approver is
+//     already an allowed enrollment), and neither verifier
+//     checks the BE/BS backup flags. forcing platform
+//     attachment would be a new, tighter policy that breaks
+//     that enrollment path; it is oz's call to make explicitly,
+//     not a silent shape fix.
+//   - login: rp is server-owned. casu-mcp deck_cards.py
+//     PASSKEY_RP_ID (and the relay push-subscribe surface) send
+//     rp_id in the challenge body and webauthn.py partitions
+//     passkeys.json by it and verifies rpIdHash against it, so
+//     a client-only flip to the apex would just fail
+//     verification and orphan the enrolled login credential.
+//     this page already honors the server-sent rp_id, so the
+//     apex/shared-store move lands server-side (casu-mcp rp +
+//     registry partition + one re-enrollment, passcode fallback
+//     throughout) with no page change owed here.
+export const PASSKEY_TRANSPORTS = ["internal", "hybrid"];
+
+// one wording for the device-bound trap, reused wherever a
+// ceremony can come up empty on this device: a credential made
+// in a desktop platform authenticator is not synced, not
+// detectable from the phone, and no page setting moves it. the
+// fix is one enrollment in an authenticator this device can
+// reach (phone platform, or a synced one like Bitwarden) —
+// after that the same credential serves desktop too, via the
+// hybrid cross-device path. that is one credential everywhere,
+// not a per-device copy.
+export const DEVICE_BOUND_NOTE =
+  "a passkey created in a desktop platform authenticator " +
+  "(e.g. windows hello) lives on that desktop only — this " +
+  "phone cannot detect or use it, and nothing here can move " +
+  "it. if this phone needs to sign or log in, enroll once on " +
+  "the phone (or in a synced authenticator like bitwarden): " +
+  "that one credential then works here, and desktop can reach " +
+  "it cross-device (qr) where the browser offers it.";
 
 export const LOGIN_REGISTRY = {
   id: "approve-login",
@@ -74,7 +127,8 @@ export function approverCredentialDescriptors(payload, decode) {
   }
   return payload.approver_credential_ids
     .filter((id) => typeof id === "string" && id !== "")
-    .map((id) => ({ type: "public-key", id: decode(id) }));
+    .map((id) => ({ type: "public-key", id: decode(id),
+      transports: [...PASSKEY_TRANSPORTS] }));
 }
 
 // banner html for a proposal whose signing credential set is

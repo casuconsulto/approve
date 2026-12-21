@@ -218,6 +218,61 @@ exact host can ever invoke these credentials. origin is checked
 byte-for-byte agent-side. moving hosts means re-enrolling every key; that
 is the correct trade for a trust root.
 
+## passkey shape (oz dec 20 2026 shared-auth audit)
+
+oz's rule for every casuconsulto.click passkey: residentKey
+required (discoverable/synced), transports `[internal, hybrid]`
+preserved end to end so desktop offers cross-device qr, rp
+`casuconsulto.click`, no per-device enrollment copy. audited
+against both registries here; `assets/registries.js` carries the
+full reasoning in comments.
+
+- both registries now enroll `residentKey: "required"` (was
+  `"preferred"` in login registration and approver enrollment),
+  uv required unchanged, no `authenticatorAttachment`
+  restriction added or removed in either ceremony.
+- every credential descriptor this page builds — login
+  allow/exclude, approver allow/exclude, enrollment test
+  assertion — carries `transports: ["internal", "hybrid"]`.
+  that repairs two breaks in the chain: the casu-mcp legacy
+  challenge returns credential ids only (stripping the
+  transports `webauthn.py` stored), and login registration
+  never sent `getTransports()`, so nothing was stored to
+  preserve. `buildPasskeyRegistration` now sends the
+  authenticator's actual transports; casu-mcp's legacy
+  translator already forwards them into `passkeys.json`.
+- approver rp stays `approve.casuconsulto.click`, not the apex,
+  on purpose: local-agent `webauthn.go` pins the narrow rp and
+  its tests refuse an apex rpIdHash — with the apex any sibling
+  subdomain could drive a signing ceremony and phish a
+  signature over attacker-chosen challenge bytes. residentKey
+  required does not weaken signing: discoverable is not
+  synced, backup eligibility is the authenticator's choice, a
+  synced-authenticator (Bitwarden) approver was already an
+  allowed enrollment, and neither verifier checks the BE/BS
+  backup flags. forcing platform attachment would be a new
+  tighter policy breaking that path — oz's explicit call if
+  wanted, never a silent shape fix.
+- login rp is server-owned, so the apex/shared-store half of
+  the rule cannot land from this page: casu-mcp
+  `deck_cards.py` `PASSKEY_RP_ID` (plus the relay
+  push-subscribe surface) sends `rp_id` in the challenge body,
+  and `webauthn.py` partitions `passkeys.json` by rp and
+  verifies rpIdHash against it. a client-only flip would fail
+  verification and orphan the enrolled login credential. this
+  page already honors the server-sent `rp_id`, so the move
+  lands server-side (casu-mcp rp + registry partition + one
+  re-enrollment, passcode fallback throughout) with no page
+  change owed.
+- device-bound copy (`DEVICE_BOUND_NOTE` in registries.js,
+  reused in enrollment, login, settings, and ceremony-error
+  wording): a desktop platform passkey (windows hello) is
+  invisible to the phone and nothing here moves it; one phone
+  (or synced-authenticator) enrollment is what makes signing /
+  login work on the phone, and desktop then reaches that same
+  credential cross-device (qr). one credential everywhere,
+  not a per-device copy.
+
 ## canonical bytes
 
 `assets/canonical.js` mirrors local-agent `grant.go`/`approve.go` exactly
@@ -237,15 +292,17 @@ version/zip_sha256, pinned by an exact-string fixture test.
 static: `index.html` + `assets/` + `manifest.webmanifest` + `sw.js` +
 `icons/`. prod is the cloudzy box origin (dec 17 2026, vercel out):
 caddy vhost approve.casuconsulto.click, root `/srv/approve-prod/www`,
-sw.js no-store. no deploy-budget registry entry for approve, so
-deploy is the rsync precedent: back up `/srv/approve-prod/www` on
-the box, rsync a clean copy (index.html + assets/ + icons/ +
-manifest.webmanifest + sw.js only, never tests/tools/.vercel) to
-`tacitus@cloud.casuconsulto.click:/srv/approve-prod/www/`,
-`chmod -R a+rX`, then verify https://approve.casuconsulto.click/
-200 and the changed asset live. the box checkout under
-`/srv/approve-prod` may be dirty versus its HEAD from rsync
-deploys — do not pull there without checking status first.
+sw.js no-store. deploy goes through the driver service channel
+from the `approve` manifest in deploy-budget `registry.json`
+(dec 20 2026; before that it was a hand rsync precedent — the
+manifest encodes exactly that sync set, never
+tests/tools/.vercel, token verified at
+approve.casuconsulto.click/.deploy-token, verify checks pin the
+live passkey options shape). back up `/srv/approve-prod/www` on
+the box before a deploy that changes ceremony shape. the box
+checkout under `/srv/approve-prod` may be dirty versus its HEAD
+from rsync deploys — do not pull there without checking status
+first.
 
 no external fonts (system stacks; google fonts breaks surfaces).
 mobile-first; the phone is the approval device.

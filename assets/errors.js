@@ -189,7 +189,11 @@ export function ceremonyErrorHtml(err) {
   const name = err && err.name;
   if (name === "NotAllowedError" || name === "AbortError") {
     return "<strong>passkey ceremony cancelled or timed out.</strong> " +
-      "nothing was signed and nothing reached the relay — tap again when ready.";
+      "nothing was signed and nothing reached the relay — tap again when ready. " +
+      "if the prompt offered no key at all on this phone, the enrolled " +
+      "credential may be desktop platform-bound (e.g. windows hello): " +
+      "this phone cannot detect it, and one enrollment on the phone " +
+      "(or in a synced authenticator) is what makes it work here.";
   }
   if (name === "InvalidStateError") {
     return "<strong>passkey ceremony refused (invalid state).</strong> " +
