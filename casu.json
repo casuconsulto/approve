@@ -1,0 +1,20 @@
+{
+  "embed": {
+    "web": true,
+    "entry": "index.html",
+    "image_asset": "icons/og-image.png",
+    "favicon_asset": "icons/icon-192.png",
+    "manifest_asset": "manifest.webmanifest",
+    "identity": {
+      "title": "approve — local-agent phone approval",
+      "description": "passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the approve login passkey.",
+      "canonical_url": "https://approve.casuconsulto.click/",
+      "image": "https://approve.casuconsulto.click/icons/og-image.png",
+      "image_alt": "approve icon",
+      "twitter_card": "summary_large_image",
+      "theme_color": "#0a0f0a",
+      "favicon": "/icons/icon-192.png",
+      "manifest": "/manifest.webmanifest"
+    }
+  }
+}
