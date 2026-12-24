@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
-  buildCapOverride, CAP_OVERRIDE_DURATIONS,
+  buildCapOverride, CAP_OVERRIDE_DURATIONS, isQueuedProposal,
 } from "../assets/queue.js";
 import {
   canonicalCapOverrideBytes, validateCapOverrideFields,
@@ -197,4 +197,18 @@ test("validateCapOverrideFields refuses out-of-cap overrides", () => {
     now: new Date("2026-12-23T23:36:00Z"),
   });
   assert.deepEqual(validateCapOverrideFields(maxed, "n"), []);
+});
+
+test("blocked-on-cap payload without canonical bytes is queued, not signable", () => {
+  // exact shape relay served dec 24 req-20261224-063459-dacac3c2179d
+  assert.equal(isQueuedProposal({
+    kind: "ssh", status: "blocked", queue_state: "blocked-on-cap",
+    signable: false, blocked_reason: "blocked-on-cap", position: 1,
+  }), true);
+  assert.equal(isQueuedProposal({ status: "queued" }), true);
+  assert.equal(isQueuedProposal({
+    status: "pending", signable: true, canonical_bytes: "{}",
+  }), false);
+  assert.equal(isQueuedProposal({ canonical_bytes: "{}" }), false);
+  assert.equal(isQueuedProposal(null), false);
 });

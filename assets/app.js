@@ -16,7 +16,7 @@ import {
 import { sshCardHtml } from "./ssh-card.js";
 import {
   normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
-  buildCapOverride,
+  buildCapOverride, isQueuedProposal,
 } from "./queue.js";
 import { expandableHtml } from "./ui-patterns.js";
 import {
@@ -155,6 +155,21 @@ async function loadProposal(requestId) {
     return;
   }
   rememberNode(body.node_id);
+  // queued/blocked proposals are not signable and carry no
+  // canonical bytes yet — render queue state + cap override,
+  // never signing checks against absent bytes.
+  if (isQueuedProposal(body)) {
+    status("");
+    $("#proposal").innerHTML =
+      `<div class="banner"><strong>queued, not signable yet.</strong> `
+      + `this ${esc(body.kind || "proposal")} proposal is `
+      + `${esc(body.blocked_reason || body.queue_state || body.status || "queued")}`
+      + `${body.position ? ` at position ${esc(body.position)}` : ""}. `
+      + `it becomes signable when promoted; admission via cap `
+      + `override below is not approval.</div>`;
+    renderQueueSection(body, true);
+    return;
+  }
   // cross-checks: page and agent must agree on the exact bytes, or
   // nothing gets signed. fail loud, fail closed.
   const problems = [];
@@ -281,28 +296,31 @@ async function loadProposal(requestId) {
     $("#proposal").insertAdjacentHTML("afterbegin",
       `<div class="banner red">${registryBanner}</div>`);
   }
-  // proposal queue (dec 23 2026): rendered only when the payload
-  // carries queue fields — an old agent's payload is untouched.
-  // a queue naming another node than the proposal's is refused,
-  // never signed from: node confusion is how an override would
-  // admit a proposal on the wrong machine.
+  renderQueueSection(body, false);
+}
+
+// proposal queue (dec 23 2026): rendered only when the payload
+// carries queue fields — an old agent's payload is untouched.
+// a queue naming another node than the proposal's is refused,
+// never signed from: node confusion is how an override would
+// admit a proposal on the wrong machine.
+function renderQueueSection(body, open) {
   const queueState = normalizeQueueState(body);
-  if (queueState) {
-    const slot = document.createElement("div");
-    $("#proposal").appendChild(slot);
-    if (queueState.nodeId && queueState.nodeId !== body.node_id) {
-      slot.innerHTML = queueUnavailableHtml(
-        "queue state names a different node than this proposal");
-    } else {
-      queueState.nodeId = body.node_id;
-      slot.innerHTML = queueSectionHtml(queueState, { fmtTime });
-      bindQueueOverride(queueState, () => {
-        status("<strong>cap override signed and sent.</strong> " +
-          "admission is not approval: the admitted proposal becomes " +
-          "signable and still needs its own passkey signature. " +
-          "reload this page for fresh queue state.", "ok");
-      });
-    }
+  if (!queueState) return;
+  const slot = document.createElement("div");
+  $("#proposal").appendChild(slot);
+  if (queueState.nodeId && queueState.nodeId !== body.node_id) {
+    slot.innerHTML = queueUnavailableHtml(
+      "queue state names a different node than this proposal");
+  } else {
+    queueState.nodeId = body.node_id;
+    slot.innerHTML = queueSectionHtml(queueState, { fmtTime, open });
+    bindQueueOverride(queueState, () => {
+      status("<strong>cap override signed and sent.</strong> " +
+        "admission is not approval: the admitted proposal becomes " +
+        "signable and still needs its own passkey signature. " +
+        "reload this page for fresh queue state.", "ok");
+    });
   }
 }
 

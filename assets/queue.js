@@ -119,6 +119,20 @@ export function blockedReasonFor(entry, state) {
   return "waiting to become signable";
 }
 
+// a queued/blocked proposal payload carries no canonical bytes,
+// nonce, or challenge — it is not signable yet (agent mints those
+// on promotion). page must render queue state, never run signing
+// cross-checks against absent bytes (dec 24: blocked-on-cap ssh
+// rendered "canonical bytes do not parse").
+export function isQueuedProposal(payload) {
+  if (!isObj(payload)) return false;
+  if (payload.signable === false) return true;
+  const status = firstStr(payload.status, payload.queue_state)
+    .toLowerCase();
+  return status === "blocked" || status === "queued"
+    || status === "blocked-on-cap" || status === "blocked_on_cap";
+}
+
 // normalize queue state out of a relay payload. returns null when
 // the payload carries no queue fields at all (old agent): callers
 // render nothing extra in that case. a queue object that is
