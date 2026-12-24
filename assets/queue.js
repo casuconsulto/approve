@@ -124,6 +124,34 @@ function normalizeProposalEntry(e, fallbackPosition) {
   };
 }
 
+// the blocked-on-cap head: position 1, kind ssh, and blocked on
+// the cap by any of the agent's signals — status token,
+// blocked_reason token (oz dec 24: a payload can carry
+// blocked_reason "blocked-on-cap" at position 1 with no status
+// at all, and that alone is the blocked state), or derivation
+// (nothing signable and live grants at the cap). this one entry
+// is what the override preselects and what opens the section;
+// anything behind it is fifo, not cap-blocked head.
+const isCapToken = (v) => ["blocked_on_cap", "blocked_cap",
+  "cap_blocked"].includes(
+  String(v || "").toLowerCase().replaceAll("-", "_"));
+export function isBlockedOnCapEntry(entry, state) {
+  if (!entry || entry.position !== 1 || entry.kind !== "ssh") {
+    return false;
+  }
+  if (isCapToken(entry.status) || isCapToken(entry.agentBlockedReason)
+      || isCapToken(entry.blockedReason)) return true;
+  return !!state && !state.signable
+    && state.liveSshGrants.length >= state.maxLiveSsh;
+}
+export function blockedOnCapHead(state) {
+  if (!state || !Array.isArray(state.queued)) return null;
+  return state.queued.find((e) => isBlockedOnCapEntry(e, state)) || null;
+}
+export function hasBlockedOnCap(state) {
+  return blockedOnCapHead(state) !== null;
+}
+
 // why a queued entry is not signable, in plain words. a named
 // blocker (blocked_by, oz dec 24) always renders — "blocked by
 // <kind> <purpose> (<request_id>) until <expiry>" — ahead of any
@@ -146,19 +174,17 @@ export function blockedReasonFor(entry, state, fmtTime) {
   if (reason && !GENERIC_REASONS.has(reason.toLowerCase())) {
     return reason;
   }
-  const status = (entry.status || "").toLowerCase()
-    .replaceAll("-", "_");
-  if (status === "blocked_on_cap" || status === "blocked_cap"
-      || status === "cap_blocked") {
-    return `blocked on the ssh cap: ${state.liveSshGrants.length} live `
-      + `ssh grant${state.liveSshGrants.length === 1 ? "" : "s"} at a `
-      + `cap of ${state.maxLiveSsh}`;
-  }
-  if (entry.position === 1 && entry.kind === "ssh" && !state.signable
-      && state.liveSshGrants.length >= state.maxLiveSsh) {
-    return `blocked on the ssh cap: ${state.liveSshGrants.length} live `
-      + `ssh grant${state.liveSshGrants.length === 1 ? "" : "s"} at a `
-      + `cap of ${state.maxLiveSsh}`;
+  // cap-blocked by status token, by blocked_reason token at
+  // position 1 (status absent, oz dec 24), or by derivation.
+  // counts only when they corroborate: an agent token with the
+  // live list under the cap (cooldown, unlisted holder) must not
+  // render "0 live grants at a cap of 1" as if that explained it.
+  if (isCapToken(entry.status) || isBlockedOnCapEntry(entry, state)) {
+    return state.liveSshGrants.length >= state.maxLiveSsh
+      ? `blocked on the ssh cap: ${state.liveSshGrants.length} live `
+        + `ssh grant${state.liveSshGrants.length === 1 ? "" : "s"} at a `
+        + `cap of ${state.maxLiveSsh}`
+      : "blocked on the ssh cap";
   }
   if (state.signable) {
     return "waiting fifo behind the signable proposal";
@@ -314,10 +340,16 @@ function proposalEntryHtml(entry, fmtTime, extra = "") {
 // grants, the signable proposal, queued proposals with position
 // + blocked reason, and the deliberate cap-override process.
 // opts: {fmtTime, open}. control ids are queue-* prefixed; app.js
-// binds them after inserting this html.
+// binds them after inserting this html. a blocked-on-cap head
+// opens the section and is preselected for the override (oz
+// dec 24: the override was unreachable behind a collapsed,
+// unloaded, unpicked queue) — preselection only; the understand
+// checkbox stays unticked and the sign button stays disabled
+// until oz ticks it.
 export function queueSectionHtml(state, opts = {}) {
   const fmtTime = opts.fmtTime || ((rfc) => rfc);
   const queuedSsh = state.queued.filter((e) => e.kind === "ssh");
+  const preselected = blockedOnCapHead(state);
   const counts = `${state.liveSshGrants.length} live ssh · `
     + `${state.signable ? "1 signable · " : ""}${state.queued.length} queued`;
 
@@ -341,7 +373,8 @@ export function queueSectionHtml(state, opts = {}) {
       <legend>queued ssh proposal to admit (pick one)</legend>
       ${queuedSsh.map((e) => `
       <label class="check">
-        <input type="radio" name="queue-admit" value="${esc(e.id)}">
+        <input type="radio" name="queue-admit" value="${esc(e.id)}"${
+          preselected && e.id === preselected.id ? " checked" : ""}>
         <span>#${e.position} — ${esc(e.purpose || e.id)}
           <span class="mut mono">${esc(e.id)}</span>
           <span class="mut">${esc(blockedReasonFor(e, state, fmtTime))}</span></span>
@@ -367,9 +400,14 @@ export function queueSectionHtml(state, opts = {}) {
         admission is not approval — the admitted proposal still needs
         its own signature.</span>
     </label>
-    <div class="signing" id="queue-override-summary">pick a queued ssh
+    <div class="signing" id="queue-override-summary">${preselected
+      ? `queued ssh proposal <span class="mono">${esc(preselected.id)}</span>
+      is preselected above — it is the one blocked on the cap. tick
+      the understanding box to enable signing; admission is not
+      approval.`
+      : `pick a queued ssh
       proposal above; the exact override you sign will be spelled out
-      here first.</div>
+      here first.`}</div>
     <button id="queue-override-btn" class="danger" disabled>
       sign cap override with passkey</button>
     <p class="mut">signed with the local-agent approver passkey (not
@@ -406,7 +444,7 @@ export function queueSectionHtml(state, opts = {}) {
     heading: `proposal queue — ${counts}`,
     bodyHtml,
     esc,
-    open: !!opts.open,
+    open: !!opts.open || preselected !== null,
     className: "queue-section",
   });
 }

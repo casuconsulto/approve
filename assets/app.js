@@ -17,6 +17,7 @@ import { sshCardHtml } from "./ssh-card.js";
 import {
   normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
   buildCapOverride, isQueuedProposal, queuedProposalText,
+  hasBlockedOnCap,
 } from "./queue.js";
 import { expandableHtml } from "./ui-patterns.js";
 import {
@@ -160,6 +161,12 @@ async function loadProposal(requestId) {
   // never signing checks against absent bytes.
   if (isQueuedProposal(body)) {
     status("");
+    // the cap override below signs with the approver registry,
+    // so the descriptors must be set on this path too — without
+    // them the ceremony is unconstrained and oz gets offered the
+    // wrong registry / nothing to sign with (dec 24).
+    proposalApproverDescriptors =
+      approverCredentialDescriptors(body, b64urlDecode);
     $("#proposal").innerHTML =
       `<div class="banner"><strong>queued, not signable yet.</strong> `
       + `this ${esc(body.kind || "proposal")} proposal is `
@@ -1741,10 +1748,12 @@ function bindQueueOverride(state, onSent) {
   });
 }
 
-// bare-page queue view: oz explicitly comes here to see the queue
-// and override the cap (spec: oz-initiated only, from this view).
-// queue state is fetched by node id; a relay/agent without the
-// queue surface answers 404 and the view says so plainly.
+// bare-page queue view: the queue for a saved/param node loads
+// on its own (a read), and the section opens when a
+// blocked-on-cap head needs oz; signing an override stays
+// oz-initiated only, from this view. queue state is fetched by
+// node id; a relay/agent without the queue surface answers 404
+// and the view says so plainly.
 function initQueueHome(params, savedNode) {
   const open = params.has("queue");
   $("#queue-home").innerHTML = expandableHtml({
@@ -1803,6 +1812,13 @@ function initQueueHome(params, savedNode) {
       proposalApproverDescriptors =
         approverCredentialDescriptors(body, b64urlDecode);
       rememberNode(nodeId);
+      // a blocked-on-cap head is the one state that needs oz:
+      // open the home section around it instead of leaving the
+      // override behind a collapsed heading (dec 24).
+      if (hasBlockedOnCap(state)) {
+        const outer = $("#queue-home details");
+        if (outer) outer.open = true;
+      }
       result.innerHTML = queueSectionHtml(state, { fmtTime, open: true });
       bindQueueOverride(state, (override) => {
         status("<strong>cap override signed and sent</strong> for node " +
@@ -1819,7 +1835,11 @@ function initQueueHome(params, savedNode) {
     }
   };
   $("#queue-load-btn").addEventListener("click", load);
-  if (open && nodeInput.value) load();
+  // a saved/param node loads without a manual click (dec 24:
+  // blocked-on-cap ssh existed and the override was unreachable
+  // behind expand + load + pick). the section itself only opens
+  // for ?queue or a blocked-on-cap head, per load() above.
+  if (nodeInput.value) load();
 }
 
 // --- home: enroll by code, revoke all ------------------------------------

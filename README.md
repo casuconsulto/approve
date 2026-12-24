@@ -36,7 +36,12 @@ credentials all live in other repos (see "related" below).
   (`blocked_by`: the signable proposal ahead, or the live grant /
   cooldown holding the cap — "blocked by ssh <purpose> (<id>)
   until <expiry>"). payloads without
-  queue fields (old agent) render unchanged. oz — and only oz,
+  queue fields (old agent) render unchanged. the bare page
+  auto-loads a saved/`?node=`/`?queue=` node's queue; a
+  blocked-on-cap head ssh proposal (status or `blocked_reason`
+  token at position 1) opens the section and is preselected for
+  the override, with the understanding checkbox still oz's to
+  tick. oz — and only oz,
   only here — can deliberately override the one-live-ssh-grant
   cap: pick one specific queued ssh proposal, read the
   concurrent-full-shells warning, choose `max_live_ssh` 2..4 and

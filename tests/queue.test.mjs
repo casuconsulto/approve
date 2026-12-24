@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import {
   normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
   buildCapOverride, CAP_OVERRIDE_DURATIONS, isQueuedProposal,
+  isBlockedOnCapEntry, blockedOnCapHead, hasBlockedOnCap,
 } from "../assets/queue.js";
+import { readFileSync } from "node:fs";
 import {
   canonicalCapOverrideBytes, validateCapOverrideFields,
 } from "../assets/canonical.js";
@@ -100,7 +102,8 @@ test("queue view: expandable, live purpose/fingerprint/expiry, signable, positio
         purpose: "the signable one" } },
   });
   const html = queueSectionHtml(s, { fmtTime: (r) => `T(${r})` });
-  assert.match(html, /<details class="expandable queue-section">/);
+  // blocked-on-cap head (ssh-q1) opens the section (oz dec 24)
+  assert.match(html, /<details class="expandable queue-section" open>/);
   assert.match(html, /proposal queue — 1 live ssh · 1 signable · 3 queued/);
   // live grant purpose escaped, fingerprint + expiry shown
   assert.ok(html.includes("debug the deck &lt;now&gt;"));
@@ -270,4 +273,86 @@ test("blocked_by names the blocker in queue view + banner (oz dec 24)", async ()
   assert.equal(normalizeBlockedBy(null), null);
   assert.equal(normalizeBlockedBy({}), null);
   assert.equal(blockedByText(null), "");
+});
+
+test("blocked_reason token at position 1, no status: blocked state derives (oz dec 24)", () => {
+  // exact defect shape: blocked-on-cap ssh exists, no status on
+  // the entry, live list empty (holder unlisted/cooldown), and
+  // oz was told there was nothing to sign.
+  const s = normalizeQueueState({ node_id: "n", queue: {
+    max_live_ssh: 1, live_ssh_grants: [], signable: null,
+    queued: [
+      { request_id: "ssh-q1", kind: "ssh", purpose: "next shell",
+        position: 1, blocked_reason: "blocked-on-cap" },
+      { request_id: "ssh-q2", kind: "ssh", purpose: "later shell",
+        position: 2, blocked_reason: "queued-ahead" },
+    ],
+  } });
+  assert.equal(s.queued[0].status, "");
+  assert.equal(s.queued[0].blockedReason, "blocked on the ssh cap");
+  assert.equal(isBlockedOnCapEntry(s.queued[0], s), true);
+  assert.equal(isBlockedOnCapEntry(s.queued[1], s), false);
+  assert.equal(blockedOnCapHead(s).id, "ssh-q1");
+  assert.equal(hasBlockedOnCap(s), true);
+  const html = queueSectionHtml(s);
+  assert.ok(html.includes("#1 · blocked on the ssh cap"));
+  // section opens and the head is preselected for the override
+  assert.match(html, /<details class="expandable queue-section" open>/);
+  assert.ok(html.includes(
+    '<input type="radio" name="queue-admit" value="ssh-q1" checked>'));
+  assert.ok(html.includes(
+    '<input type="radio" name="queue-admit" value="ssh-q2">'));
+  assert.match(html, /ssh-q1<\/span>\s+is preselected above/);
+  // preselection is not consent: understand unticked, sign disabled
+  assert.ok(html.includes('<input type="checkbox" id="queue-understand">'));
+  assert.ok(!html.includes('id="queue-understand" checked'));
+  assert.match(html, /id="queue-override-btn" class="danger" disabled/);
+});
+
+test("override preselects only the blocked-on-cap head, not other queued ssh", () => {
+  const html = queueSectionHtml(normalizeQueueState(PAYLOAD));
+  assert.ok(html.includes('value="ssh-q1" checked'));
+  assert.ok(!html.includes('value="ssh-q3" checked'));
+  assert.equal((html.match(/name="queue-admit"[^>]*checked/g) || []).length, 1);
+  assert.ok(!html.includes('id="queue-understand" checked'));
+  assert.match(html, /id="queue-override-btn" class="danger" disabled/);
+});
+
+test("no blocked-on-cap head: section stays closed, nothing preselected", () => {
+  const s = normalizeQueueState({ node_id: "n", queue: {
+    max_live_ssh: 1, live_ssh_grants: [],
+    signable: { request_id: "req-sign", kind: "grant",
+      purpose: "the signable one" },
+    queued: [{ request_id: "ssh-q1", kind: "ssh",
+      purpose: "later shell", position: 1,
+      blocked_reason: "queued-ahead" }],
+  } });
+  assert.equal(hasBlockedOnCap(s), false);
+  assert.equal(blockedOnCapHead(s), null);
+  const html = queueSectionHtml(s);
+  assert.match(html, /<details class="expandable queue-section">/);
+  assert.ok(!html.includes("checked>"));
+  assert.match(html, /pick a queued ssh/);
+});
+
+test("app.js: queued proposal sets approver descriptors before queue render (oz dec 24)", () => {
+  const app = readFileSync(
+    new URL("../assets/app.js", import.meta.url), "utf8");
+  const queued = app.slice(app.indexOf("if (isQueuedProposal(body))"),
+    app.indexOf("renderQueueSection(body, true)"));
+  assert.match(queued,
+    /proposalApproverDescriptors =\s+approverCredentialDescriptors\(body, b64urlDecode\)/);
+});
+
+test("app.js: queue home auto-loads saved/param node, opens on blocked-on-cap (oz dec 24)", () => {
+  const app = readFileSync(
+    new URL("../assets/app.js", import.meta.url), "utf8");
+  const home = app.slice(app.indexOf("function initQueueHome"),
+    app.indexOf("// --- home: enroll by code"));
+  // auto-load is not gated on the ?queue param / manual click
+  assert.match(home, /if \(nodeInput\.value\) load\(\);/);
+  assert.ok(!home.includes("if (open && nodeInput.value) load();"));
+  // blocked-on-cap head opens the outer home section
+  assert.match(home, /if \(hasBlockedOnCap\(state\)\) \{/);
+  assert.match(home, /outer\.open = true;/);
 });
