@@ -32,7 +32,10 @@ credentials all live in other repos (see "related" below).
   queue fields): proposals queue fifo with one signable at a time;
   the expandable queue view shows live ssh grants (purpose,
   fingerprint, expiry), the signable proposal, and queued
-  proposals with position + blocked reason. payloads without
+  proposals with position + blocked reason, naming the blocker
+  (`blocked_by`: the signable proposal ahead, or the live grant /
+  cooldown holding the cap — "blocked by ssh <purpose> (<id>)
+  until <expiry>"). payloads without
   queue fields (old agent) render unchanged. oz — and only oz,
   only here — can deliberately override the one-live-ssh-grant
   cap: pick one specific queued ssh proposal, read the

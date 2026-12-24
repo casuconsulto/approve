@@ -212,3 +212,62 @@ test("blocked-on-cap payload without canonical bytes is queued, not signable", (
   assert.equal(isQueuedProposal({ canonical_bytes: "{}" }), false);
   assert.equal(isQueuedProposal(null), false);
 });
+
+test("blocked_by names the blocker in queue view + banner (oz dec 24)", async () => {
+  const { queuedProposalText, blockedByText, normalizeBlockedBy } =
+    await import("../assets/queue.js");
+  const blocker = { request_id: "req-live-1", kind: "ssh",
+    purpose: "pentest session", expires_at: "2026-12-24T02:00:00Z" };
+  const s = normalizeQueueState({ node_id: "n", queue: {
+    max_live_ssh: 1, live_ssh_grants: [], signable: null,
+    queued: [
+      { request_id: "ssh-q1", kind: "ssh", purpose: "next shell",
+        position: 1, queue_state: "blocked-on-cap",
+        blocked_reason: "blocked-on-cap", blocked_by: blocker },
+      { request_id: "ssh-q2", kind: "ssh", purpose: "later shell",
+        position: 2, queue_state: "queued",
+        blocked_reason: "queued-ahead",
+        blocked_by: { request_id: "ssh-q1", kind: "ssh",
+          purpose: "next shell",
+          expires_at: "2026-12-24T05:00:00Z" } },
+      { request_id: "ssh-q3", kind: "ssh", purpose: "cap shell",
+        position: 3, blocked_reason: "ssh cap full",
+        blocked_by: blocker },
+    ],
+  } });
+  assert.deepEqual(s.queued[0].blockedBy, {
+    id: "req-live-1", kind: "ssh", purpose: "pentest session",
+    expiresAt: "2026-12-24T02:00:00Z" });
+  // generic token reason yields to the naming; meaningful reason
+  // rides in front of it
+  assert.equal(s.queued[0].blockedReason,
+    "blocked by ssh pentest session (req-live-1) "
+    + "until 2026-12-24T02:00:00Z");
+  assert.equal(s.queued[1].blockedReason,
+    "blocked by ssh next shell (ssh-q1) until 2026-12-24T05:00:00Z");
+  assert.equal(s.queued[2].blockedReason,
+    "ssh cap full — blocked by ssh pentest session (req-live-1) "
+    + "until 2026-12-24T02:00:00Z");
+  const html = queueSectionHtml(s, { fmtTime: (r) => `T(${r})` });
+  assert.ok(html.includes("#1 · blocked by ssh pentest session "
+    + "(req-live-1) until T(2026-12-24T02:00:00Z)"));
+  // proposal banner: state + position + named blocker, from
+  // top-level fields or the embedded queue entry
+  assert.equal(queuedProposalText({
+    request_id: "ssh-q1", queue_state: "blocked-on-cap",
+    queue_position: 1, blocked_reason: "blocked-on-cap",
+    blocked_by: blocker,
+  }, (r) => `T(${r})`),
+  "blocked-on-cap at position 1 — blocked by ssh pentest session "
+  + "(req-live-1) until T(2026-12-24T02:00:00Z)");
+  assert.equal(queuedProposalText({
+    request_id: "ssh-q1", status: "blocked",
+    queue: { queued: [{ request_id: "ssh-q1", position: 1,
+      queue_state: "blocked-on-cap", blocked_by: blocker }] },
+  }),
+  "blocked at position 1 — blocked by ssh pentest session "
+  + "(req-live-1) until 2026-12-24T02:00:00Z");
+  assert.equal(normalizeBlockedBy(null), null);
+  assert.equal(normalizeBlockedBy({}), null);
+  assert.equal(blockedByText(null), "");
+});

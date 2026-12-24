@@ -16,7 +16,7 @@ import {
 import { sshCardHtml } from "./ssh-card.js";
 import {
   normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
-  buildCapOverride, isQueuedProposal,
+  buildCapOverride, isQueuedProposal, queuedProposalText,
 } from "./queue.js";
 import { expandableHtml } from "./ui-patterns.js";
 import {
@@ -163,8 +163,7 @@ async function loadProposal(requestId) {
     $("#proposal").innerHTML =
       `<div class="banner"><strong>queued, not signable yet.</strong> `
       + `this ${esc(body.kind || "proposal")} proposal is `
-      + `${esc(body.blocked_reason || body.queue_state || body.status || "queued")}`
-      + `${body.position ? ` at position ${esc(body.position)}` : ""}. `
+      + `${esc(queuedProposalText(body, fmtTime))}. `
       + `it becomes signable when promoted; admission via cap `
       + `override below is not approval.</div>`;
     renderQueueSection(body, true);

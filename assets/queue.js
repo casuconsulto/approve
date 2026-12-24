@@ -19,7 +19,11 @@
 //         signable: { request_id|id, kind, purpose|reason,
 //                     expires_at } | null,  // the one signable
 //         queued: [{ request_id|id, kind, purpose|reason,
-//                    position, blocked_reason|status,
+//                    position, queue_state|status, blocked_reason,
+//                    blocked_by: { request_id, kind, purpose,
+//                      expires_at } | null,  // the named blocker:
+//                      // signable proposal ahead, or live grant /
+//                      // cooldown holding the cap (oz dec 24)
 //                    expires_at, fingerprint }],
 //         cap_override: { max_live_ssh, expires_at,
 //                         admit_request_id } | null } }
@@ -72,6 +76,32 @@ function normalizeLiveGrant(g) {
   return grant.id || grant.purpose || grant.fingerprint ? grant : null;
 }
 
+// the named blocker of a queued proposal (oz dec 24): the
+// signable proposal ahead of it, or the live grant / cooldown
+// holding the ssh cap. null when the agent names none.
+export function normalizeBlockedBy(raw) {
+  if (!isObj(raw)) return null;
+  const blockedBy = {
+    id: firstStr(raw.request_id, raw.id, raw.grant_id),
+    kind: firstStr(raw.kind, raw.action),
+    purpose: firstStr(raw.purpose, raw.reason),
+    expiresAt: firstStr(raw.expires_at, raw.expiry),
+  };
+  return blockedBy.id || blockedBy.purpose ? blockedBy : null;
+}
+
+// "blocked by ssh pentest session (req-live-1) until <expiry>" —
+// plain words naming exactly what the proposal waits on.
+export function blockedByText(blockedBy, fmtTime) {
+  if (!blockedBy) return "";
+  const fmt = fmtTime || ((rfc) => rfc);
+  const what = [blockedBy.kind, blockedBy.purpose]
+    .filter(Boolean).join(" ");
+  return `blocked by ${what || "another proposal"}${
+    blockedBy.id ? ` (${blockedBy.id})` : ""}${
+    blockedBy.expiresAt ? ` until ${fmt(blockedBy.expiresAt)}` : ""}`;
+}
+
 function normalizeProposalEntry(e, fallbackPosition) {
   if (!isObj(e)) return null;
   const id = firstStr(e.request_id, e.id, e.proposal_id);
@@ -83,21 +113,41 @@ function normalizeProposalEntry(e, fallbackPosition) {
     fingerprint: firstStr(e.fingerprint, e.key_fingerprint),
     expiresAt: firstStr(e.expires_at, e.expiry),
     position: Number.isInteger(e.position) && e.position > 0
-      ? e.position : fallbackPosition,
-    status: firstStr(e.status, e.state),
-    blockedReason: firstStr(
-      e.blocked_reason, e.blocked_on, e.blocked, e.waiting_reason),
+      ? e.position
+      : Number.isInteger(e.queue_position) && e.queue_position > 0
+        ? e.queue_position : fallbackPosition,
+    status: firstStr(e.status, e.state, e.queue_state),
+    agentBlockedReason: firstStr(
+      e.blocked_reason, e.blocked_on, e.waiting_reason),
+    blockedReason: "",
+    blockedBy: normalizeBlockedBy(e.blocked_by),
   };
 }
 
-// why a queued entry is not signable, in plain words. an explicit
-// agent-supplied reason wins verbatim; otherwise derive from the
-// fifo/cap rules so the view never shows a bare position with no
-// explanation. blocked-on-cap is the head ssh proposal while the
-// live-grant cap is full (spec: visible as blocked, not signable).
-export function blockedReasonFor(entry, state) {
-  if (entry.blockedReason) return entry.blockedReason;
-  const status = entry.status.toLowerCase().replaceAll("-", "_");
+// why a queued entry is not signable, in plain words. a named
+// blocker (blocked_by, oz dec 24) always renders — "blocked by
+// <kind> <purpose> (<request_id>) until <expiry>" — ahead of any
+// generic fifo/cap derivation; a meaningful agent reason rides
+// in front of it, a bare token reason ("blocked-on-cap",
+// "queued-ahead") does not. otherwise an explicit agent reason
+// wins verbatim, else derive from the fifo/cap rules so the view
+// never shows a bare position with no explanation.
+const GENERIC_REASONS = new Set([
+  "blocked-on-cap", "blocked_on_cap", "blocked", "queued-ahead",
+  "queued_ahead", "queued", "waiting",
+]);
+export function blockedReasonFor(entry, state, fmtTime) {
+  const reason = entry.agentBlockedReason || entry.blockedReason || "";
+  const naming = blockedByText(entry.blockedBy, fmtTime);
+  if (naming) {
+    return reason && !GENERIC_REASONS.has(reason.toLowerCase())
+      ? `${reason} — ${naming}` : naming;
+  }
+  if (reason && !GENERIC_REASONS.has(reason.toLowerCase())) {
+    return reason;
+  }
+  const status = (entry.status || "").toLowerCase()
+    .replaceAll("-", "_");
   if (status === "blocked_on_cap" || status === "blocked_cap"
       || status === "cap_blocked") {
     return `blocked on the ssh cap: ${state.liveSshGrants.length} live `
@@ -117,6 +167,34 @@ export function blockedReasonFor(entry, state) {
     return `waiting fifo behind #${entry.position - 1}`;
   }
   return "waiting to become signable";
+}
+
+// plain-words state of one queued proposal payload, for the
+// proposal-page banner: queue state + position, the agent's
+// reason when it says more than the state token, and the named
+// blocker (oz dec 24 — never a bare "blocked-on-cap" with no
+// word of what holds it). blocker/position fall back to this
+// proposal's entry in the embedded queue snapshot.
+export function queuedProposalText(body, fmtTime) {
+  if (!isObj(body)) return "queued";
+  const queued = isObj(body.queue) && Array.isArray(body.queue.queued)
+    ? body.queue.queued : [];
+  const entry = queued.find((e) => isObj(e)
+    && firstStr(e.request_id, e.id) === body.request_id) || {};
+  const state = firstStr(body.queue_state, body.status,
+    entry.queue_state, entry.status) || "queued";
+  const position = [body.queue_position, body.position,
+    entry.position, entry.queue_position]
+    .find((p) => Number.isInteger(p) && p > 0);
+  const reason = firstStr(body.blocked_reason, entry.blocked_reason);
+  const naming = blockedByText(
+    normalizeBlockedBy(body.blocked_by)
+      || normalizeBlockedBy(entry.blocked_by), fmtTime);
+  const parts = [`${state}${position ? ` at position ${position}` : ""}`];
+  if (reason && !GENERIC_REASONS.has(reason.toLowerCase())
+      && reason !== state) parts.push(reason);
+  if (naming) parts.push(naming);
+  return parts.join(" — ");
 }
 
 // a queued/blocked proposal payload carries no canonical bytes,
@@ -266,7 +344,7 @@ export function queueSectionHtml(state, opts = {}) {
         <input type="radio" name="queue-admit" value="${esc(e.id)}">
         <span>#${e.position} — ${esc(e.purpose || e.id)}
           <span class="mut mono">${esc(e.id)}</span>
-          <span class="mut">${esc(e.blockedReason)}</span></span>
+          <span class="mut">${esc(blockedReasonFor(e, state, fmtTime))}</span></span>
       </label>`).join("")}
     </fieldset>
     <label for="queue-max-live">raise cap to (max live ssh grants)</label>
@@ -319,7 +397,7 @@ export function queueSectionHtml(state, opts = {}) {
     ${state.queued.length
       ? `<ol class="queue-list">${state.queued.map((e) => proposalEntryHtml(
           e, fmtTime,
-          `<span class="mut">#${e.position} · ${esc(e.blockedReason)}</span>`))
+          `<span class="mut">#${e.position} · ${esc(blockedReasonFor(e, state, fmtTime))}</span>`))
           .join("")}</ol>`
       : `<p class="mut">queue is empty.</p>`}
     ${overrideHtml}`;
