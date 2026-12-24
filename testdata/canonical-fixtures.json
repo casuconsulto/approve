@@ -358,6 +358,51 @@
       "challenge_b64url": "t5OectL1ooPLgvNIZpGSsO7THQrdspZc0_MG6QY4eLQ"
     }
   ],
+  "canonical_cap_override_rules": [
+    "json object, keys sorted lexicographically, no whitespace, utf-8, no html escaping of <>& (JSON.stringify semantics)",
+    "every field explicit: action, admit_request_id, expires_at, id, issued_at, max_live_ssh, node_id (kind is the relay discriminator, excluded)",
+    "action is always cap_override; max_live_ssh is an integer in 2..4; expires_at is after issued_at and at most 14400s (4h) after it",
+    "admission is not approval: the override admits admit_request_id to signable despite the ssh cap and raises the cap to max_live_ssh until expires_at or until the live count falls back to 1; the admitted proposal still needs its own signature",
+    "times utc rfc3339 seconds"
+  ],
+  "cap_override_vectors": [
+    {
+      "name": "cap-override-admit-one",
+      "cap_override": {
+        "kind": "cap_override",
+        "action": "cap_override",
+        "admit_request_id": "ssh-20261223-233600-a1b2c3",
+        "expires_at": "2026-12-24T00:36:00Z",
+        "id": "override-20261223-233600-d4e5f6",
+        "issued_at": "2026-12-23T23:36:00Z",
+        "max_live_ssh": 2,
+        "node_id": "flyusa-32"
+      },
+      "canonical_bytes": "{\"action\":\"cap_override\",\"admit_request_id\":\"ssh-20261223-233600-a1b2c3\",\"expires_at\":\"2026-12-24T00:36:00Z\",\"id\":\"override-20261223-233600-d4e5f6\",\"issued_at\":\"2026-12-23T23:36:00Z\",\"max_live_ssh\":2,\"node_id\":\"flyusa-32\"}",
+      "canonical_sha256": "f0c31df2956a010ef3d8239a887669ab54afc1ace8f53fc027f1212792f68bb2",
+      "nonce_b64url": "AAECAwQFBgcICQoLDA0ODw",
+      "node_id": "flyusa-32",
+      "challenge_b64url": "atDSW6-ER91xzIOXOfsJGYsnF7FReuIZFKcH4thcd8o"
+    },
+    {
+      "name": "cap-override-max-bounds",
+      "cap_override": {
+        "kind": "cap_override",
+        "action": "cap_override",
+        "admit_request_id": "ssh-20261223-234000-0f1e2d",
+        "expires_at": "2026-12-24T03:40:00Z",
+        "id": "override-20261223-234000-778899",
+        "issued_at": "2026-12-23T23:40:00Z",
+        "max_live_ssh": 4,
+        "node_id": "flyusa-32"
+      },
+      "canonical_bytes": "{\"action\":\"cap_override\",\"admit_request_id\":\"ssh-20261223-234000-0f1e2d\",\"expires_at\":\"2026-12-24T03:40:00Z\",\"id\":\"override-20261223-234000-778899\",\"issued_at\":\"2026-12-23T23:40:00Z\",\"max_live_ssh\":4,\"node_id\":\"flyusa-32\"}",
+      "canonical_sha256": "b3abaef51e3e82d55f16218f89e9405a5baaa8b24cf9b5278a84702fc5932319",
+      "nonce_b64url": "AAECAwQFBgcICQoLDA0ODw",
+      "node_id": "flyusa-32",
+      "challenge_b64url": "YDu6EYqSZllRDI0Q7lJXviL45rLZECNItunUF1T5Oow"
+    }
+  ],
   "windows_path_vectors": [
     {
       "input": "C:\\Users\\OZ\\Downloads\\",

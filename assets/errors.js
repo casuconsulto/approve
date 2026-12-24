@@ -49,7 +49,8 @@ const relayError = (status, consequence) =>
 // kind: proposal-load | proposal-answer | update-load |
 //       update-answer | enrollment-load |
 //       enrollment-answer | enrollment-lookup | revocation |
-//       notify-vapid | notify-subscribe
+//       notify-vapid | notify-subscribe | queue-load |
+//       cap-override
 // status: http status, 0 for network failure. returns banner html.
 export function relayErrorHtml(kind, status) {
   if (status === 0) {
@@ -78,6 +79,13 @@ export function relayErrorHtml(kind, status) {
       case "notify-subscribe":
         return unreachable("notifications were not enabled; approving " +
           "proposals is unaffected.");
+      case "queue-load":
+        return unreachable("the proposal queue could not be loaded; " +
+          "nothing was changed and no override was signed.");
+      case "cap-override":
+        return unreachable("your signed cap override was not stored, " +
+          "so nothing was admitted and the ssh cap is unchanged; " +
+          "tap again while the queued proposal waits.");
       default:
         return unreachable("");
     }
@@ -135,6 +143,16 @@ export function relayErrorHtml(kind, status) {
         return `<strong>notifications not available yet.</strong> the relay ` +
           `doesn't serve push keys yet, so there is no doorbell to enable. ` +
           `approving proposals is unaffected — tacitus still sends the link in chat.`;
+      case "queue-load":
+        return `<strong>no queue state for that node (http 404).</strong> ` +
+          `the relay/agent does not publish a proposal queue yet (older ` +
+          `agent), or the node id is wrong. nothing to override from ` +
+          `absent data; proposals still sign as before.`;
+      case "cap-override":
+        return `<strong>relay has no cap-override mailbox (http 404).</strong> ` +
+          `the signed override was not stored, so nothing was admitted ` +
+          `and the ssh cap is unchanged. tell tacitus — the relay may ` +
+          `be an older build.`;
       case "notify-subscribe":
         return `<strong>that code didn't work.</strong> it is invalid or ` +
           `expired (or the relay restarted and forgot it). get a fresh ` +
@@ -173,6 +191,12 @@ export function relayErrorHtml(kind, status) {
     case "notify-subscribe":
       return relayError(status, "notifications were not enabled; " +
         "approving proposals is unaffected.");
+    case "queue-load":
+      return relayError(status, "the proposal queue could not be " +
+        "loaded; nothing was changed.");
+    case "cap-override":
+      return relayError(status, "your signed cap override was not " +
+        "stored, so nothing was admitted and the ssh cap is unchanged.");
     default:
       return relayError(status, "");
   }

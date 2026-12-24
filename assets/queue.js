@@ -1,0 +1,335 @@
+// proposal queue + cap override (oz ruling dec 23 2026;
+// local-agent SPEC.md "proposal queue + cap override"): pure
+// normalization + html builder, no dom, no fetch — app.js binds
+// the controls and signs, node tests pin the shape and wording.
+//
+// wire contract (agent/relay slices serve this; the page is
+// tolerant of aliases and of absence — an old agent payload with
+// no queue fields renders exactly as before, no queue section):
+//
+//   queue state rides either inside a proposal payload (the relay
+//   passes agent payloads through unchanged) or from
+//   GET /page/queue/<node_id> on the bare page:
+//
+//     { node_id,
+//       queue: {
+//         max_live_ssh: 1,                  // current cap
+//         live_ssh_grants: [{ id, purpose|reason, fingerprint,
+//                             expires_at, user }],
+//         signable: { request_id|id, kind, purpose|reason,
+//                     expires_at } | null,  // the one signable
+//         queued: [{ request_id|id, kind, purpose|reason,
+//                    position, blocked_reason|status,
+//                    expires_at, fingerprint }],
+//         cap_override: { max_live_ssh, expires_at,
+//                         admit_request_id } | null } }
+//
+//   the signed override posts like revoke-all (a page-generated
+//   signed message in its own relay mailbox, because a queued
+//   proposal has no nonce/challenge of its own):
+//
+//     POST /page/cap-overrides
+//     { node_id, message: { kind: "cap_override",
+//         cap_override: { action: "cap_override",
+//           admit_request_id, expires_at, id, issued_at,
+//           max_live_ssh, node_id },   // canonical, alphabetical
+//         nonce: <b64url>, assertion } }
+//
+// admission is not approval, and the copy says so plainly: the
+// override only makes the named queued ssh proposal signable
+// despite the cap. it grants no shell by itself; the proposal
+// still needs its own passkey signature over its exact scope.
+import {
+  CAP_OVERRIDE_MIN_LIVE_SSH, CAP_OVERRIDE_MAX_LIVE_SSH,
+  CAP_OVERRIDE_MAX_SECONDS, rfc3339,
+} from "./canonical.js";
+import { expandableHtml } from "./ui-patterns.js";
+
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const firstStr = (...vals) => {
+  for (const v of vals) if (typeof v === "string" && v) return v;
+  return "";
+};
+const firstArr = (...vals) => {
+  for (const v of vals) if (Array.isArray(v)) return v;
+  return null;
+};
+
+// one live ssh grant: purpose, fingerprint, expiry are the fields
+// oz reads before raising the cap (spec visibility rule).
+function normalizeLiveGrant(g) {
+  if (!isObj(g)) return null;
+  const grant = {
+    id: firstStr(g.id, g.grant_id, g.request_id),
+    purpose: firstStr(g.purpose, g.reason),
+    fingerprint: firstStr(g.fingerprint, g.key_fingerprint),
+    expiresAt: firstStr(g.expires_at, g.expiry, g.key_expires_at),
+    user: firstStr(g.user),
+  };
+  return grant.id || grant.purpose || grant.fingerprint ? grant : null;
+}
+
+function normalizeProposalEntry(e, fallbackPosition) {
+  if (!isObj(e)) return null;
+  const id = firstStr(e.request_id, e.id, e.proposal_id);
+  if (!id) return null;
+  return {
+    id,
+    kind: firstStr(e.kind, e.action) || "grant",
+    purpose: firstStr(e.purpose, e.reason),
+    fingerprint: firstStr(e.fingerprint, e.key_fingerprint),
+    expiresAt: firstStr(e.expires_at, e.expiry),
+    position: Number.isInteger(e.position) && e.position > 0
+      ? e.position : fallbackPosition,
+    status: firstStr(e.status, e.state),
+    blockedReason: firstStr(
+      e.blocked_reason, e.blocked_on, e.blocked, e.waiting_reason),
+  };
+}
+
+// why a queued entry is not signable, in plain words. an explicit
+// agent-supplied reason wins verbatim; otherwise derive from the
+// fifo/cap rules so the view never shows a bare position with no
+// explanation. blocked-on-cap is the head ssh proposal while the
+// live-grant cap is full (spec: visible as blocked, not signable).
+export function blockedReasonFor(entry, state) {
+  if (entry.blockedReason) return entry.blockedReason;
+  const status = entry.status.toLowerCase().replaceAll("-", "_");
+  if (status === "blocked_on_cap" || status === "blocked_cap"
+      || status === "cap_blocked") {
+    return `blocked on the ssh cap: ${state.liveSshGrants.length} live `
+      + `ssh grant${state.liveSshGrants.length === 1 ? "" : "s"} at a `
+      + `cap of ${state.maxLiveSsh}`;
+  }
+  if (entry.position === 1 && entry.kind === "ssh" && !state.signable
+      && state.liveSshGrants.length >= state.maxLiveSsh) {
+    return `blocked on the ssh cap: ${state.liveSshGrants.length} live `
+      + `ssh grant${state.liveSshGrants.length === 1 ? "" : "s"} at a `
+      + `cap of ${state.maxLiveSsh}`;
+  }
+  if (state.signable) {
+    return "waiting fifo behind the signable proposal";
+  }
+  if (entry.position > 1) {
+    return `waiting fifo behind #${entry.position - 1}`;
+  }
+  return "waiting to become signable";
+}
+
+// normalize queue state out of a relay payload. returns null when
+// the payload carries no queue fields at all (old agent): callers
+// render nothing extra in that case. a queue object that is
+// present but empty still normalizes (empty lists, cap 1) so the
+// bare-page queue view can say "nothing queued" honestly.
+export function normalizeQueueState(payload) {
+  if (!isObj(payload)) return null;
+  const q = isObj(payload.queue) ? payload.queue : payload;
+  const liveRaw = firstArr(q.live_ssh_grants, q.live_grants,
+    q.ssh_grants, payload.live_ssh_grants);
+  const queuedRaw = firstArr(q.queued, q.queued_proposals,
+    q.queue, payload.queued_proposals);
+  const signableRaw = isObj(q.signable) ? q.signable
+    : isObj(q.signable_proposal) ? q.signable_proposal
+    : isObj(q.active) ? q.active
+    : isObj(payload.signable_proposal) ? payload.signable_proposal
+    : null;
+  const hasQueue = isObj(payload.queue) || liveRaw !== null
+    || queuedRaw !== null || signableRaw !== null
+    || q.max_live_ssh !== undefined || q.cap !== undefined
+    || isObj(q.cap_override);
+  if (!hasQueue) return null;
+
+  const maxLiveSsh = Number.isInteger(q.max_live_ssh) && q.max_live_ssh > 0
+    ? q.max_live_ssh
+    : Number.isInteger(q.cap) && q.cap > 0 ? q.cap : 1;
+  const state = {
+    nodeId: firstStr(q.node_id, payload.node_id),
+    maxLiveSsh,
+    liveSshGrants: (liveRaw || []).map(normalizeLiveGrant).filter(Boolean),
+    signable: signableRaw ? normalizeProposalEntry(signableRaw, 0) : null,
+    queued: (queuedRaw || [])
+      .map((e, i) => normalizeProposalEntry(e, i + 1))
+      .filter(Boolean)
+      .sort((a, b) => a.position - b.position),
+    capOverride: isObj(q.cap_override) ? {
+      maxLiveSsh: Number.isInteger(q.cap_override.max_live_ssh)
+        ? q.cap_override.max_live_ssh : null,
+      expiresAt: firstStr(q.cap_override.expires_at),
+      admitRequestId: firstStr(q.cap_override.admit_request_id),
+    } : null,
+  };
+  for (const entry of state.queued) {
+    entry.blockedReason = blockedReasonFor(entry, state);
+  }
+  return state;
+}
+
+// duration choices for the override window, all within the 4h
+// hard cap. seconds are what expires_at - issued_at encodes.
+export const CAP_OVERRIDE_DURATIONS = [
+  { seconds: 1800, label: "30 minutes" },
+  { seconds: 3600, label: "1 hour" },
+  { seconds: 7200, label: "2 hours" },
+  { seconds: CAP_OVERRIDE_MAX_SECONDS, label: "4 hours (max)" },
+];
+
+// build the exact object oz signs. id/now are injected so tests
+// pin the bytes; app.js passes a fresh random id and the clock.
+export function buildCapOverride({
+  admitRequestId, nodeId, maxLiveSsh, durationSeconds, id, now,
+}) {
+  const issued = now instanceof Date ? now : new Date(now);
+  return {
+    action: "cap_override",
+    admit_request_id: admitRequestId,
+    expires_at: rfc3339(new Date(issued.getTime() + durationSeconds * 1000)),
+    id,
+    issued_at: rfc3339(issued),
+    max_live_ssh: maxLiveSsh,
+    node_id: nodeId,
+  };
+}
+
+function liveGrantHtml(grant, fmtTime) {
+  return `<li class="queue-entry">
+    <span class="queue-entry-title">${esc(grant.purpose || "(no purpose recorded)")}</span>
+    ${grant.fingerprint
+      ? `<span class="mono hash-full">${esc(grant.fingerprint)}</span>` : ""}
+    <span class="mut">${grant.user ? `user ${esc(grant.user)} · ` : ""}${
+      grant.expiresAt ? `expires ${esc(fmtTime(grant.expiresAt))}` : "expiry unknown"}${
+      grant.id ? ` · <span class="mono">${esc(grant.id)}</span>` : ""}</span>
+  </li>`;
+}
+
+function proposalEntryHtml(entry, fmtTime, extra = "") {
+  return `<li class="queue-entry">
+    <span class="queue-entry-title"><span class="chip">${esc(entry.kind)}</span>${
+      esc(entry.purpose || entry.id)}</span>
+    <span class="mut mono">${esc(entry.id)}</span>
+    ${entry.fingerprint
+      ? `<span class="mono hash-full">${esc(entry.fingerprint)}</span>` : ""}
+    ${entry.expiresAt
+      ? `<span class="mut">expires ${esc(fmtTime(entry.expiresAt))}</span>` : ""}
+    ${extra}
+  </li>`;
+}
+
+// the queue view: an expandable section (interface pattern —
+// more than 2-3 items, heading click expands) showing live ssh
+// grants, the signable proposal, queued proposals with position
+// + blocked reason, and the deliberate cap-override process.
+// opts: {fmtTime, open}. control ids are queue-* prefixed; app.js
+// binds them after inserting this html.
+export function queueSectionHtml(state, opts = {}) {
+  const fmtTime = opts.fmtTime || ((rfc) => rfc);
+  const queuedSsh = state.queued.filter((e) => e.kind === "ssh");
+  const counts = `${state.liveSshGrants.length} live ssh · `
+    + `${state.signable ? "1 signable · " : ""}${state.queued.length} queued`;
+
+  const overrideHtml = queuedSsh.length ? `
+    <h4>override the ssh cap</h4>
+    <div class="banner red"><strong>concurrent full shells.</strong>
+      the cap is ${state.maxLiveSsh} live ssh grant${
+        state.maxLiveSsh === 1 ? "" : "s"} by default because each one
+      is a full user shell with no command parsing and no filesystem
+      confinement. overriding lets several of those shells be live at
+      the same time, each holding its own temporary key. only do this
+      for a specific queued proposal you have read.</div>
+    <p>admission is not approval. signing an override only makes the
+      one queued ssh proposal you pick below signable despite the cap
+      and raises the cap until the override expires (or the live count
+      falls back to 1). it grants no shell by itself — that proposal
+      still needs its own passkey signature over its exact scope, with
+      the full-shell warning unchanged. expiry returns the cap to 1
+      automatically and never kills a live grant.</p>
+    <fieldset>
+      <legend>queued ssh proposal to admit (pick one)</legend>
+      ${queuedSsh.map((e) => `
+      <label class="check">
+        <input type="radio" name="queue-admit" value="${esc(e.id)}">
+        <span>#${e.position} — ${esc(e.purpose || e.id)}
+          <span class="mut mono">${esc(e.id)}</span>
+          <span class="mut">${esc(e.blockedReason)}</span></span>
+      </label>`).join("")}
+    </fieldset>
+    <label for="queue-max-live">raise cap to (max live ssh grants)</label>
+    <select id="queue-max-live">
+      ${Array.from(
+        { length: CAP_OVERRIDE_MAX_LIVE_SSH - CAP_OVERRIDE_MIN_LIVE_SSH + 1 },
+        (_, i) => CAP_OVERRIDE_MIN_LIVE_SSH + i)
+        .map((n) => `<option value="${n}"${n === Math.max(
+          CAP_OVERRIDE_MIN_LIVE_SSH, state.maxLiveSsh + 1)
+          ? " selected" : ""}>${n} live ssh grants</option>`).join("")}
+    </select>
+    <label for="queue-duration">override lasts</label>
+    <select id="queue-duration">
+      ${CAP_OVERRIDE_DURATIONS.map((d) => `<option value="${d.seconds}"${
+        d.seconds === 3600 ? " selected" : ""}>${esc(d.label)}</option>`).join("")}
+    </select>
+    <label class="check">
+      <input type="checkbox" id="queue-understand">
+      <span>i understand this allows concurrent full shells, and that
+        admission is not approval — the admitted proposal still needs
+        its own signature.</span>
+    </label>
+    <div class="signing" id="queue-override-summary">pick a queued ssh
+      proposal above; the exact override you sign will be spelled out
+      here first.</div>
+    <button id="queue-override-btn" class="danger" disabled>
+      sign cap override with passkey</button>
+    <p class="mut">signed with the local-agent approver passkey (not
+      the approve login passkey). no override is ever initiated by
+      tacitus, the agent, or the relay — only here, by you.</p>`
+  : `<p class="mut">no queued ssh proposal to admit, so there is
+      nothing to override. the cap stays ${state.maxLiveSsh}.</p>`;
+
+  const bodyHtml = `
+    <p class="mut">node <span class="mono">${esc(state.nodeId || "?")}</span>
+      · ssh cap ${state.maxLiveSsh} live grant${state.maxLiveSsh === 1 ? "" : "s"}${
+      state.capOverride ? ` · override active: cap ${
+        state.capOverride.maxLiveSsh ?? "?"} until ${
+        esc(state.capOverride.expiresAt || "?")}` : ""}</p>
+    <h4>live ssh grants (${state.liveSshGrants.length})</h4>
+    ${state.liveSshGrants.length
+      ? `<ul class="queue-list">${state.liveSshGrants
+          .map((g) => liveGrantHtml(g, fmtTime)).join("")}</ul>`
+      : `<p class="mut">no live ssh grants.</p>`}
+    <h4>signable proposal</h4>
+    ${state.signable
+      ? `<ul class="queue-list">${proposalEntryHtml(state.signable, fmtTime)}</ul>`
+      : `<p class="mut">nothing signable right now.</p>`}
+    <h4>queued proposals (${state.queued.length})</h4>
+    ${state.queued.length
+      ? `<ol class="queue-list">${state.queued.map((e) => proposalEntryHtml(
+          e, fmtTime,
+          `<span class="mut">#${e.position} · ${esc(e.blockedReason)}</span>`))
+          .join("")}</ol>`
+      : `<p class="mut">queue is empty.</p>`}
+    ${overrideHtml}`;
+
+  return expandableHtml({
+    heading: `proposal queue — ${counts}`,
+    bodyHtml,
+    esc,
+    open: !!opts.open,
+    className: "queue-section",
+  });
+}
+
+// plain copy for a payload/relay with no queue state (old agent):
+// the queue view exists, the data does not yet, and no override
+// can be signed from absent data.
+export function queueUnavailableHtml(detail = "") {
+  return expandableHtml({
+    heading: "proposal queue",
+    esc,
+    className: "queue-section",
+    bodyHtml: `<p>no queue state available${detail ? ` (${esc(detail)})` : ""}.
+      an older agent does not publish its proposal queue, so there is
+      nothing to show and no cap override to sign from here. proposals
+      still arrive and sign exactly as before.</p>`,
+  });
+}

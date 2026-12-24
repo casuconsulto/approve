@@ -187,3 +187,14 @@ details.history-entry[open ] .history-summary .deck-item-title::after {
   border-radius: 6px; background: #14401a; color: #eaffea;
   font-weight: 600; text-align: center; text-decoration: none;
 }
+
+/* proposal queue + cap override (dec 23 2026) */
+.queue-list { list-style: none; margin: .5rem 0; padding: 0; }
+.queue-entry {
+  border: 1px solid var(--border); border-radius: 6px;
+  padding: .7rem .9rem; margin: .5rem 0; background: #060a06;
+}
+.queue-entry > span { display: block; margin: .2rem 0; }
+.queue-entry-title { font-weight: 600; word-break: break-word; }
+.queue-section h4 { color: var(--green); margin: 1rem 0 .25rem; }
+.queue-section .check span .mut { display: block; }

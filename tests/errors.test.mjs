@@ -11,7 +11,7 @@ import {
 const KINDS = [
   "proposal-load", "proposal-answer", "enrollment-load",
   "enrollment-answer", "enrollment-lookup", "revocation",
-  "notify-vapid", "notify-subscribe",
+  "notify-vapid", "notify-subscribe", "queue-load", "cap-override",
 ];
 
 test("no kind/status combination produces the old opaque text", () => {
@@ -124,4 +124,15 @@ test("update proposals get the same families, worded as updates", () => {
   assert.match(relayErrorHtml("update-load", 404), /relay restarted/);
   assert.match(relayErrorHtml("update-answer", 404), /nothing was updated/);
   assert.match(relayErrorHtml("update-answer", 502), /isn't expiry/);
+});
+
+test("queue/cap-override 404s: older relay, cap unchanged, nothing admitted", () => {
+  assert.match(relayErrorHtml("queue-load", 404), /older/);
+  assert.match(relayErrorHtml("queue-load", 404), /nothing to override/);
+  const o = relayErrorHtml("cap-override", 404);
+  assert.match(o, /no cap-override mailbox/);
+  assert.match(o, /nothing was admitted/);
+  assert.match(o, /cap is unchanged/);
+  assert.match(relayErrorHtml("cap-override", 0), /cap is unchanged/);
+  assert.match(relayErrorHtml("cap-override", 502), /http 502/);
 });

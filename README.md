@@ -27,6 +27,24 @@ credentials all live in other repos (see "related" below).
   local-agent's local command-line tool and only takes effect after oz
   confirms the key's fingerprint at the laptop — that local step is the
   trust root, and enrollment is never remote-only.
+- **proposal queue + cap override** (bare page queue card,
+  `?queue=<node_id>`, and on proposal pages whose payload carries
+  queue fields): proposals queue fifo with one signable at a time;
+  the expandable queue view shows live ssh grants (purpose,
+  fingerprint, expiry), the signable proposal, and queued
+  proposals with position + blocked reason. payloads without
+  queue fields (old agent) render unchanged. oz — and only oz,
+  only here — can deliberately override the one-live-ssh-grant
+  cap: pick one specific queued ssh proposal, read the
+  concurrent-full-shells warning, choose `max_live_ssh` 2..4 and
+  a duration <=4h, and passkey-sign the canonical `cap_override`
+  object `{action, admit_request_id, expires_at, id, issued_at,
+  max_live_ssh, node_id}` (alphabetical keys, fixture-pinned),
+  posted to the relay cap-override mailbox like revoke-all.
+  admission is not approval: the admitted proposal still needs
+  its own passkey signature; the cap returns to 1 on expiry and
+  never kills a live grant. wire shapes live in
+  `assets/queue.js` header comments.
 - **revoke all**: the bare page can sign a revoke-all for a laptop node,
   cancelling every outstanding grant. it only ever narrows access.
 - **deck cards**: approval/dialogue cards parked by **casu-deck** (oz's
@@ -83,6 +101,7 @@ assets/deck.js        deck-card rendering/validation (pure half)
 assets/history.js     approval-history shaping (pure half)
 assets/errors.js      error wording (gone / relay / ceremony failures)
 assets/ssh-card.js    ssh-proposal rendering
+assets/queue.js       proposal queue view + cap override (pure half)
 sw.js                 push service worker (no caching)
 manifest.webmanifest  PWA manifest
 tests/                node tests for the pure modules

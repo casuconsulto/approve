@@ -9,10 +9,16 @@ import {
   sshSummaryProblems, sshKeyFingerprint, programBasename,
   isInterpreterProgram, isShellProgram, isDowngradeOrSame,
   denialCanonicalBytes, revokeCanonicalBytes, challengeInput,
+  canonicalCapOverrideBytes, validateCapOverrideFields,
   b64urlEncode, b64urlDecode, normalizeEnrollCode,
   normalizeCanonicalPath, rfc3339,
 } from "./canonical.js";
 import { sshCardHtml } from "./ssh-card.js";
+import {
+  normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
+  buildCapOverride,
+} from "./queue.js";
+import { expandableHtml } from "./ui-patterns.js";
 import {
   RelayRefusal, relayErrorHtml, ceremonyErrorHtml, normalizeNotifyCode,
 } from "./errors.js";
@@ -274,6 +280,29 @@ async function loadProposal(requestId) {
   if (registryBanner) {
     $("#proposal").insertAdjacentHTML("afterbegin",
       `<div class="banner red">${registryBanner}</div>`);
+  }
+  // proposal queue (dec 23 2026): rendered only when the payload
+  // carries queue fields — an old agent's payload is untouched.
+  // a queue naming another node than the proposal's is refused,
+  // never signed from: node confusion is how an override would
+  // admit a proposal on the wrong machine.
+  const queueState = normalizeQueueState(body);
+  if (queueState) {
+    const slot = document.createElement("div");
+    $("#proposal").appendChild(slot);
+    if (queueState.nodeId && queueState.nodeId !== body.node_id) {
+      slot.innerHTML = queueUnavailableHtml(
+        "queue state names a different node than this proposal");
+    } else {
+      queueState.nodeId = body.node_id;
+      slot.innerHTML = queueSectionHtml(queueState, { fmtTime });
+      bindQueueOverride(queueState, () => {
+        status("<strong>cap override signed and sent.</strong> " +
+          "admission is not approval: the admitted proposal becomes " +
+          "signable and still needs its own passkey signature. " +
+          "reload this page for fresh queue state.", "ok");
+      });
+    }
   }
 }
 
@@ -1595,6 +1624,187 @@ function initNotify(params) {
   });
 }
 
+// --- proposal queue + cap override (dec 23 2026) -------------------------
+//
+// deliberate process, no shortcuts: oz picks one specific queued
+// ssh proposal, reads the concurrent-full-shells warning, chooses
+// max_live_ssh (2..4) and a duration (<=4h), ticks the
+// understanding box, and only then does the sign button enable.
+// the signed canonical cap_override posts to the relay's
+// cap-override mailbox like revoke-all (a queued proposal has no
+// nonce of its own); admission is not approval.
+
+function bindQueueOverride(state, onSent) {
+  const btn = $("#queue-override-btn");
+  if (!btn) return; // nothing queued to admit; view is read-only
+  const summary = $("#queue-override-summary");
+  const understand = $("#queue-understand");
+  const selected = () =>
+    document.querySelector('input[name="queue-admit"]:checked');
+  const refresh = () => {
+    const pick = selected();
+    const max = Number($("#queue-max-live").value);
+    const secs = Number($("#queue-duration").value);
+    btn.disabled = !(pick && understand.checked);
+    summary.innerHTML = pick
+      ? `you are signing <strong>exactly this cap override</strong>: ` +
+        `admit queued ssh proposal <span class="mono">${esc(pick.value)}</span> ` +
+        `to signable on <span class="mono">${esc(state.nodeId)}</span>, ` +
+        `raise the cap to ${max} live ssh grants for ` +
+        `${secs >= 3600 ? `${secs / 3600}h` : `${secs / 60}m`}, then ` +
+        `back to 1. admission is not approval — no shell opens from ` +
+        `this signature alone.`
+      : "pick a queued ssh proposal above; the exact override you " +
+        "sign will be spelled out here first.";
+  };
+  for (const el of document.querySelectorAll(
+      'input[name="queue-admit"], #queue-max-live, #queue-duration, ' +
+      "#queue-understand")) {
+    el.addEventListener("change", refresh);
+  }
+  refresh();
+
+  btn.addEventListener("click", async () => {
+    const pick = selected();
+    if (!pick || !understand.checked) return;
+    // the admitted id must still be a queued ssh proposal in the
+    // state oz read — never a value the dom invented.
+    if (!state.queued.some((e) => e.id === pick.value && e.kind === "ssh")) {
+      status("<strong>refusing to sign:</strong> that proposal is not " +
+        "a queued ssh proposal in the queue state shown. nothing " +
+        "signed; reload the queue.", "red");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const now = new Date();
+      const stamp = rfc3339(now).replace(/[-:]/g, "").replace("T", "-")
+        .replace("Z", "");
+      const rand = [...crypto.getRandomValues(new Uint8Array(3))]
+        .map((b) => b.toString(16).padStart(2, "0")).join("");
+      const override = buildCapOverride({
+        admitRequestId: pick.value,
+        nodeId: state.nodeId,
+        maxLiveSsh: Number($("#queue-max-live").value),
+        durationSeconds: Number($("#queue-duration").value),
+        id: `override-${stamp}-${rand}`,
+        now,
+      });
+      const problems = validateCapOverrideFields(override, state.nodeId);
+      if (problems.length) {
+        throw new Error("cap override refused page-side: "
+          + problems.join("; "));
+      }
+      const canonical = canonicalCapOverrideBytes(override);
+      // posted object is parsed back from the canonical bytes, so
+      // what oz signed and what the relay carries cannot drift.
+      const capOverride = JSON.parse(canonical);
+      const nonce = crypto.getRandomValues(new Uint8Array(16));
+      const challenge = await challengeFor(canonical, nonce, state.nodeId);
+      const cred = await signingAssertion(challenge);
+      const { status: httpCode } = await relayFetch("/page/cap-overrides", {
+        method: "POST",
+        body: JSON.stringify({
+          node_id: state.nodeId,
+          message: {
+            kind: "cap_override", cap_override: capOverride,
+            nonce: b64urlEncode(nonce), assertion: assertionOf(cred),
+          },
+        }),
+      });
+      if (httpCode !== 200) {
+        throw new RelayRefusal(relayErrorHtml("cap-override", httpCode));
+      }
+      rememberNode(state.nodeId);
+      onSent(override);
+    } catch (err) {
+      status(ceremonyError(err), "red");
+      refresh();
+    }
+  });
+}
+
+// bare-page queue view: oz explicitly comes here to see the queue
+// and override the cap (spec: oz-initiated only, from this view).
+// queue state is fetched by node id; a relay/agent without the
+// queue surface answers 404 and the view says so plainly.
+function initQueueHome(params, savedNode) {
+  const open = params.has("queue");
+  $("#queue-home").innerHTML = expandableHtml({
+    heading: "live grants, signable + queued proposals, cap override",
+    esc,
+    open,
+    className: "queue-section",
+    bodyHtml: `
+      <p>proposals queue fifo; one is signable at a time and the ssh
+      cap is 1 live grant by default. load a node's queue to see live
+      ssh grants, the signable proposal, and what is queued behind
+      it — and, only if you choose, sign a cap override admitting one
+      specific queued ssh proposal. admission is not approval.</p>
+      <label for="queue-node">node id</label>
+      <input id="queue-node" type="text" autocomplete="off"
+             autocapitalize="none" spellcheck="false"
+             placeholder="node name">
+      <button id="queue-load-btn" class="primary">load proposal queue</button>
+      <div id="queue-home-result"></div>`,
+  });
+  const nodeInput = $("#queue-node");
+  const queueParam = params.get("queue");
+  nodeInput.value = (queueParam && queueParam !== "1" ? queueParam : "")
+    || params.get("node") || savedNode || "";
+
+  const load = async () => {
+    const nodeId = nodeInput.value.trim();
+    const result = $("#queue-home-result");
+    if (!nodeId) {
+      result.innerHTML = `<div class="banner red">enter the node id first.</div>`;
+      return;
+    }
+    $("#queue-load-btn").disabled = true;
+    result.innerHTML = `<p class="mut">loading queue for
+      <span class="mono">${esc(nodeId)}</span>…</p>`;
+    try {
+      const { status: httpCode, body } = await relayFetch(
+        "/page/queue/" + encodeURIComponent(nodeId));
+      if (httpCode !== 200 || !body) {
+        result.innerHTML = `<div class="banner red">${
+          relayErrorHtml("queue-load", httpCode === 200 ? 502 : httpCode)}</div>`;
+        return;
+      }
+      const state = normalizeQueueState(body);
+      if (!state) {
+        result.innerHTML = queueUnavailableHtml(
+          "relay answered without queue fields");
+        return;
+      }
+      if (state.nodeId && state.nodeId !== nodeId) {
+        result.innerHTML = queueUnavailableHtml(
+          "queue state names a different node than requested");
+        return;
+      }
+      state.nodeId = nodeId;
+      proposalApproverDescriptors =
+        approverCredentialDescriptors(body, b64urlDecode);
+      rememberNode(nodeId);
+      result.innerHTML = queueSectionHtml(state, { fmtTime, open: true });
+      bindQueueOverride(state, (override) => {
+        status("<strong>cap override signed and sent</strong> for node " +
+          esc(nodeId) + ": admit <span class=\"mono\">" +
+          esc(override.admit_request_id) + "</span>, cap " +
+          override.max_live_ssh + " until " + esc(override.expires_at) +
+          ". admission is not approval — the admitted proposal still " +
+          "needs its own passkey signature. the agent picks the " +
+          "override up on its next poll cycle.", "ok");
+        load();
+      });
+    } finally {
+      $("#queue-load-btn").disabled = false;
+    }
+  };
+  $("#queue-load-btn").addEventListener("click", load);
+  if (open && nodeInput.value) load();
+}
+
 // --- home: enroll by code, revoke all ------------------------------------
 
 function renderHome(params) {
@@ -1608,6 +1818,7 @@ function renderHome(params) {
     catch { return ""; }
   })();
   $("#home-node").value = params.get("node") || saved;
+  initQueueHome(params, saved);
 
   $("#home-enroll-btn").addEventListener("click", async () => {
     const code = normalizeEnrollCode($("#home-code").value);

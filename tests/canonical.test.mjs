@@ -556,3 +556,45 @@ test("ssh summary cross-check: disagreement refuses", () => {
       JSON.stringify(summary));
   }
 });
+
+// cap_override (proposal queue + cap override, oz ruling dec 23
+// 2026): fixture vectors in testdata/canonical-fixtures.json in
+// the agent testdata shape (canonical_cap_override_rules +
+// cap_override_vectors, alphabetical json). if this fails, fix
+// the page, never the vectors.
+import {
+  canonicalCapOverrideBytes, validateCapOverrideFields,
+} from "../assets/canonical.js";
+
+test("cap_override vectors: bytes, hash, challenge", () => {
+  assert.ok(Array.isArray(fx.cap_override_vectors)
+    && fx.cap_override_vectors.length >= 2);
+  for (const v of fx.cap_override_vectors) {
+    const bytes = canonicalCapOverrideBytes(v.cap_override);
+    assert.equal(bytes, v.canonical_bytes, v.name);
+    assert.equal(sha256hex(bytes), v.canonical_sha256, v.name);
+    assert.equal(challenge(bytes, v.nonce_b64url, v.node_id),
+      v.challenge_b64url, v.name);
+    // re-canonicalizing parsed bytes is a fixed point; kind (the
+    // relay discriminator) never enters the signed bytes
+    assert.equal(canonicalCapOverrideBytes(JSON.parse(bytes)), bytes, v.name);
+    assert.ok(!bytes.includes('"kind"'), v.name);
+    // keys alphabetical in the bytes themselves
+    const keys = [...bytes.matchAll(/"([a-z_]+)":/g)].map((m) => m[1]);
+    assert.deepEqual(keys, [...keys].sort(), v.name);
+    assert.deepEqual(
+      validateCapOverrideFields(JSON.parse(bytes), v.node_id), [], v.name);
+  }
+});
+
+test("cap_override canonicalization: foreign action never survives", () => {
+  const v = fx.cap_override_vectors[0];
+  const confused = canonicalCapOverrideBytes(
+    { ...v.cap_override, action: "ssh" });
+  assert.ok(confused.startsWith('{"action":"cap_override"'), confused);
+  assert.equal(confused, v.canonical_bytes);
+  // extra fields drop out, so non-contract bytes disagree
+  assert.equal(canonicalCapOverrideBytes(
+    { ...v.cap_override, shell: "cmd", ttl_seconds: 99999 }),
+    v.canonical_bytes);
+});

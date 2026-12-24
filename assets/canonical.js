@@ -465,6 +465,84 @@ export function isDowngradeOrSame(version, currentVersion) {
   return compareVersions(version, currentVersion) <= 0;
 }
 
+// canonical cap_override bytes (proposal queue + cap override,
+// oz ruling dec 23 2026; local-agent SPEC.md): compact json,
+// alphabetical keys, no html escaping, every field explicit. the
+// signed object is exactly {action:"cap_override",
+// admit_request_id, expires_at, id, issued_at, max_live_ssh,
+// node_id}. oz signs this from the approve page queue view to
+// admit one specific queued ssh proposal to signable despite the
+// one-live-grant cap, raising the cap to max_live_ssh (2..4) until
+// expires_at (<=4h after issued_at) or until the live count falls
+// back to 1. admission is not approval: the admitted proposal
+// still needs its own passkey signature over its exact scope.
+// action is forced here, never copied from input, so no other
+// action's bytes can re-canonicalize into an override.
+export const CAP_OVERRIDE_MIN_LIVE_SSH = 2;
+export const CAP_OVERRIDE_MAX_LIVE_SSH = 4;
+export const CAP_OVERRIDE_MAX_SECONDS = 14400;
+
+export function canonicalCapOverrideBytes(override) {
+  const obj = {
+    action: "cap_override",
+    admit_request_id: override.admit_request_id,
+    expires_at: override.expires_at,
+    id: override.id,
+    issued_at: override.issued_at,
+    max_live_ssh: override.max_live_ssh,
+    node_id: override.node_id,
+  };
+  // keys above are already in alphabetical order.
+  return JSON.stringify(obj);
+}
+
+// field-shape gate for a cap_override this page is about to sign:
+// the caps the agent enforces (max 2..4, window <=4h) are checked
+// here too, so a page bug can never ask oz to sign a standing or
+// oversized raise. returns problem strings; empty means signable.
+export function validateCapOverrideFields(override, nodeId) {
+  const problems = [];
+  if (!override || typeof override !== "object"
+      || Array.isArray(override)) {
+    return ["cap_override object is not an object"];
+  }
+  if (override.action !== "cap_override") {
+    problems.push("cap_override action is not \"cap_override\"");
+  }
+  for (const field of ["admit_request_id", "expires_at", "id",
+      "issued_at", "node_id"]) {
+    if (typeof override[field] !== "string" || !override[field]) {
+      problems.push(`cap_override field ${field} missing`);
+    }
+  }
+  if (nodeId !== undefined && override.node_id !== nodeId) {
+    problems.push("cap_override node_id does not match queue node");
+  }
+  if (!Number.isInteger(override.max_live_ssh)
+      || override.max_live_ssh < CAP_OVERRIDE_MIN_LIVE_SSH
+      || override.max_live_ssh > CAP_OVERRIDE_MAX_LIVE_SSH) {
+    problems.push("cap_override max_live_ssh is not an integer in "
+      + `${CAP_OVERRIDE_MIN_LIVE_SSH}..${CAP_OVERRIDE_MAX_LIVE_SSH}`);
+  }
+  const issued = Date.parse(override.issued_at);
+  const expires = Date.parse(override.expires_at);
+  if (Number.isNaN(issued)) {
+    problems.push("cap_override issued_at is not a time");
+  }
+  if (Number.isNaN(expires)) {
+    problems.push("cap_override expires_at is not a time");
+  }
+  if (!Number.isNaN(issued) && !Number.isNaN(expires)) {
+    if (expires <= issued) {
+      problems.push("cap_override expires_at is not after issued_at");
+    } else if (expires - issued > CAP_OVERRIDE_MAX_SECONDS * 1000) {
+      problems.push("cap_override window is over "
+        + `${CAP_OVERRIDE_MAX_SECONDS}s (4h)`);
+    }
+  }
+  return problems;
+}
+
 export function denialCanonicalBytes(requestId, nodeId, denialText) {
   return JSON.stringify({
     action: "deny",
