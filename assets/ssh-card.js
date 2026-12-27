@@ -10,6 +10,8 @@
 // forwarding, sshd expiry-time) is listed as exactly that, never
 // dressed up as confinement.
 
+import { consequenceHtml } from "./consequence.js";
+
 const esc = (s) => String(s).replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -25,10 +27,14 @@ export function fmtSshDuration(seconds) {
   return `${parts.join(" ")} (${seconds}s)`;
 }
 
-// ssh: parsed canonical object. opts: {nodeId, proposalExpiresAt,
-// canonicalHash, answered, fingerprint, fmtTime} — fmtTime formats
-// an rfc3339 string for display (app.js owns locale formatting);
-// fingerprint is derived page-side from public_key, never relayed.
+// ssh: parsed canonical object. opts: {payload, nodeId,
+// proposalExpiresAt, canonicalHash, answered, fingerprint,
+// fmtTime} — fmtTime formats an rfc3339 string for display
+// (app.js owns locale formatting); fingerprint is derived
+// page-side from public_key, never relayed; payload is the raw
+// relay payload, read only for the consequence line + asked-
+// again badge (consequence.js) — absent/malformed falls back to
+// the ssh template and never blocks the card.
 export function sshCardHtml(ssh, opts) {
   const fmtTime = opts.fmtTime || ((rfc) => rfc);
   return `
@@ -44,6 +50,8 @@ export function sshCardHtml(ssh, opts) {
       purpose + audit + key expiry, nothing else. this is not a file
       grant and not an exec allowlist — read the purpose and the ttl
       before you tap anything.</div>
+    ${consequenceHtml(opts.payload, "ssh",
+      { nodeId: opts.nodeId, fmtTime })}
     <div class="card danger-zone">
       <h2>ssh proposal</h2>
       <dl class="scope">

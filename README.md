@@ -109,6 +109,7 @@ assets/deck.js        deck-card rendering/validation (pure half)
 assets/history.js     approval-history shaping (pure half)
 assets/errors.js      error wording (gone / relay / ceremony failures)
 assets/ssh-card.js    ssh-proposal rendering
+assets/consequence.js consequence line + asked-again badge (pure half)
 assets/queue.js       proposal queue view + cap override (pure half)
 sw.js                 push service worker (no caching)
 manifest.webmanifest  PWA manifest

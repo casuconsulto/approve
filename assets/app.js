@@ -15,6 +15,9 @@ import {
 } from "./canonical.js";
 import { sshCardHtml } from "./ssh-card.js";
 import {
+  consequenceHtml, askCountBadgeHtml, normalizeAskCount,
+} from "./consequence.js";
+import {
   normalizeQueueState, queueSectionHtml, queueUnavailableHtml,
   buildCapOverride, isQueuedProposal, queuedProposalText,
   hasBlockedOnCap,
@@ -167,12 +170,13 @@ async function loadProposal(requestId) {
     // wrong registry / nothing to sign with (dec 24).
     proposalApproverDescriptors =
       approverCredentialDescriptors(body, b64urlDecode);
+    const askBadge = askCountBadgeHtml(normalizeAskCount(body), { fmtTime });
     $("#proposal").innerHTML =
       `<div class="banner"><strong>queued, not signable yet.</strong> `
       + `this ${esc(body.kind || "proposal")} proposal is `
       + `${esc(queuedProposalText(body, fmtTime))}. `
       + `it becomes signable when promoted; admission via cap `
-      + `override below is not approval.</div>`;
+      + `override below is not approval.${askBadge ? ` ${askBadge}` : ""}</div>`;
     renderQueueSection(body, true);
     return;
   }
@@ -399,6 +403,7 @@ function renderUpdateProposal(payload, update) {
         ? `v${esc(update.version)} is not newer than the running
            v${esc(update.current_version)}. ` : ""}
       older code may re-open fixed holes; approve only if that is the point.</div>` : ""}
+    ${consequenceHtml(payload, "update", { nodeId: payload.node_id, fmtTime })}
     <div class="card danger-zone">
       <h2>update proposal</h2>
       <dl class="scope">
@@ -710,6 +715,7 @@ function renderExecProposal(payload, exec, pathMode = "windows") {
       network confinement in v1. you are trusting these programs; the
       gate makes that trust explicit, narrow, mortal, and audited, it
       does not make an untrusted program safe.</div>
+    ${consequenceHtml(payload, "exec", { nodeId: payload.node_id, fmtTime })}
     <div class="card danger-zone">
       <h2>exec proposal</h2>
       <dl class="scope">
@@ -862,6 +868,7 @@ function renderExecProposal(payload, exec, pathMode = "windows") {
 // this binds countdown + sign/deny like exec.
 function renderSshProposal(payload, ssh, pathMode = "windows", fingerprint) {
   $("#proposal").innerHTML = sshCardHtml(ssh, {
+    payload,
     nodeId: payload.node_id,
     proposalExpiresAt: payload.expires_at,
     canonicalHash: payload.canonical_hash,
@@ -988,6 +995,7 @@ function renderProposal(payload, grant, pathMode = "windows") {
     ${grant.headful || grant.urls.length ? `<div class="banner red">
       <strong>urls/headful scope</strong> is not issuable in this phase;
       the agent will refuse even a signed approval.</div>` : ""}
+    ${consequenceHtml(payload, "grant", { nodeId: payload.node_id, fmtTime })}
     <div class="card">
       <h2>grant proposal</h2>
       <dl class="scope">
@@ -1270,6 +1278,7 @@ function renderEnrollment(payload, prefilledCode) {
     ${payload.answered ? `<div class="banner">an enrollment answer is already
       in the mailbox. submitting again replaces it until the agent collects
       it; the local fingerprint confirmation is the real gate.</div>` : ""}
+    ${consequenceHtml(payload, "enroll", { nodeId: payload.node_id, fmtTime })}
     <div class="card">
       <h2>enroll local-agent approver “${esc(payload.key_name)}”</h2>
       <p><strong>this is the proposal-signing registry</strong>

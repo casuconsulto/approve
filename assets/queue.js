@@ -48,6 +48,10 @@ import {
   CAP_OVERRIDE_MAX_SECONDS, rfc3339,
 } from "./canonical.js";
 import { expandableHtml } from "./ui-patterns.js";
+import {
+  normalizeConsequence, normalizeAskCount, consequenceBlockHtml,
+  askCountBadgeHtml,
+} from "./consequence.js";
 
 const esc = (s) => String(s).replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -121,6 +125,11 @@ function normalizeProposalEntry(e, fallbackPosition) {
       e.blocked_reason, e.blocked_on, e.waiting_reason),
     blockedReason: "",
     blockedBy: normalizeBlockedBy(e.blocked_by),
+    // asked-again identity (approval-card-identity): the entry's
+    // identity object (ask_count/last_asked_at/dedupe_key/
+    // coalesced_into, consequence.js precedence), null on a
+    // first ask.
+    ask: normalizeAskCount(e),
   };
 }
 
@@ -237,6 +246,17 @@ export function isQueuedProposal(payload) {
     || status === "blocked-on-cap" || status === "blocked_on_cap";
 }
 
+// the payload whose identity/consequence/ask_count describe
+// the cap override itself: a bare queue payload, or one
+// explicitly kinded cap_override. a proposal payload embedding
+// queue state carries its own kind's identity — not the
+// override's.
+function overrideIdentityPayload(payload) {
+  const kind = firstStr(payload.kind, payload.action).toLowerCase();
+  return !kind || kind === "cap_override" || kind === "cap-override"
+    ? payload : null;
+}
+
 // normalize queue state out of a relay payload. returns null when
 // the payload carries no queue fields at all (old agent): callers
 // render nothing extra in that case. a queue object that is
@@ -278,6 +298,17 @@ export function normalizeQueueState(payload) {
       expiresAt: firstStr(q.cap_override.expires_at),
       admitRequestId: firstStr(q.cap_override.admit_request_id),
     } : null,
+    // cap-override consequence + asked-again identity
+    // (approval-card-identity). a relay identity/consequence/
+    // ask_count on the payload is the override's only when the
+    // payload is not itself a proposal of another kind —
+    // embedded in an ssh proposal payload, those fields belong
+    // to that proposal's card, and the override renders its
+    // client template.
+    consequence: normalizeConsequence(
+      overrideIdentityPayload(payload), "cap-override",
+      { nodeId: firstStr(q.node_id, payload.node_id) }),
+    ask: normalizeAskCount(overrideIdentityPayload(payload)),
   };
   for (const entry of state.queued) {
     entry.blockedReason = blockedReasonFor(entry, state);
@@ -323,9 +354,11 @@ function liveGrantHtml(grant, fmtTime) {
 }
 
 function proposalEntryHtml(entry, fmtTime, extra = "") {
+  const askBadge = askCountBadgeHtml(entry.ask, { fmtTime });
   return `<li class="queue-entry">
     <span class="queue-entry-title"><span class="chip">${esc(entry.kind)}</span>${
       esc(entry.purpose || entry.id)}</span>
+    ${askBadge ? `<span>${askBadge}</span>` : ""}
     <span class="mut mono">${esc(entry.id)}</span>
     ${entry.fingerprint
       ? `<span class="mono hash-full">${esc(entry.fingerprint)}</span>` : ""}
@@ -362,6 +395,11 @@ export function queueSectionHtml(state, opts = {}) {
       confinement. overriding lets several of those shells be live at
       the same time, each holding its own temporary key. only do this
       for a specific queued proposal you have read.</div>
+    ${consequenceBlockHtml(
+      state.consequence
+        || normalizeConsequence(null, "cap-override",
+          { nodeId: state.nodeId }),
+      state.ask, { fmtTime })}
     <p>admission is not approval. signing an override only makes the
       one queued ssh proposal you pick below signable despite the cap
       and raises the cap until the override expires (or the live count
@@ -376,6 +414,7 @@ export function queueSectionHtml(state, opts = {}) {
         <input type="radio" name="queue-admit" value="${esc(e.id)}"${
           preselected && e.id === preselected.id ? " checked" : ""}>
         <span>#${e.position} — ${esc(e.purpose || e.id)}
+          ${askCountBadgeHtml(e.ask, { fmtTime })}
           <span class="mut mono">${esc(e.id)}</span>
           <span class="mut">${esc(blockedReasonFor(e, state, fmtTime))}</span></span>
       </label>`).join("")}
