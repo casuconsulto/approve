@@ -157,3 +157,9 @@ per-deploy token live on the site); the sync set is `index.html` +
   endpoints (https://github.com/casuconsulto/casu-mcp)
 - [docs/history.md](docs/history.md) — design notes and history moved
   out of this readme
+
+## glossary
+
+| term | meaning |
+|---|---|
+| canonical | the public production hostname/address |
