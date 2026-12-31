@@ -44,7 +44,7 @@ credentials all live in other repos (see "related" below).
   tick. oz — and only oz,
   only here — can deliberately override the one-live-ssh-grant
   cap: pick one specific queued ssh proposal, read the
-  concurrent-full-shells warning, choose `max_live_ssh` 2..4 and
+  concurrent-full-shells warning, choose `max_live_ssh` 2..256 and
   a duration <=4h, and passkey-sign the canonical `cap_override`
   object `{action, admit_request_id, expires_at, id, issued_at,
   max_live_ssh, node_id}` (alphabetical keys, fixture-pinned),

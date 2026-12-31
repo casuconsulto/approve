@@ -1661,7 +1661,7 @@ function initNotify(params) {
 //
 // deliberate process, no shortcuts: oz picks one specific queued
 // ssh proposal, reads the concurrent-full-shells warning, chooses
-// max_live_ssh (2..4) and a duration (<=4h), ticks the
+// max_live_ssh (2..256) and a duration (<=4h), ticks the
 // understanding box, and only then does the sign button enable.
 // the signed canonical cap_override posts to the relay's
 // cap-override mailbox like revoke-all (a queued proposal has no

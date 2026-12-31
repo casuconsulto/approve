@@ -131,8 +131,8 @@ test("override process: select one queued ssh, warning, caps, admission copy", (
   assert.match(html, /admission is not approval/);
   assert.match(html, /still needs its own passkey signature/);
   assert.match(html, /grants no shell by itself/);
-  // max_live_ssh choices are exactly 2..4
-  for (const n of [2, 3, 4]) {
+  // max_live_ssh choices: sparse set up to unrealistically high 256
+  for (const n of [2, 3, 4, 8, 16, 64, 256]) {
     assert.ok(html.includes(`<option value="${n}"`), `max ${n}`);
   }
   assert.ok(!html.includes('<option value="1"'));
@@ -183,7 +183,7 @@ test("validateCapOverrideFields refuses out-of-cap overrides", () => {
   });
   for (const bad of [
     { ...base, max_live_ssh: 1 },
-    { ...base, max_live_ssh: 5 },
+    { ...base, max_live_ssh: 257 },
     { ...base, max_live_ssh: 2.5 },
     { ...base, expires_at: "2026-12-24T03:36:01Z" }, // >4h
     { ...base, expires_at: base.issued_at },
@@ -193,9 +193,9 @@ test("validateCapOverrideFields refuses out-of-cap overrides", () => {
     assert.ok(validateCapOverrideFields(bad, "n").length, JSON.stringify(bad));
   }
   assert.ok(validateCapOverrideFields(base, "other-node").length);
-  // exactly 4h and max 4 are allowed
+  // exactly 4h and max 256 are allowed
   const maxed = buildCapOverride({
-    admitRequestId: "ssh-q1", nodeId: "n", maxLiveSsh: 4,
+    admitRequestId: "ssh-q1", nodeId: "n", maxLiveSsh: 256,
     durationSeconds: 14400, id: "o2",
     now: new Date("2026-12-23T23:36:00Z"),
   });

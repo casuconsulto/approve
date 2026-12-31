@@ -421,11 +421,13 @@ export function queueSectionHtml(state, opts = {}) {
     </fieldset>
     <label for="queue-max-live">raise cap to (max live ssh grants)</label>
     <select id="queue-max-live">
-      ${Array.from(
-        { length: CAP_OVERRIDE_MAX_LIVE_SSH - CAP_OVERRIDE_MIN_LIVE_SSH + 1 },
-        (_, i) => CAP_OVERRIDE_MIN_LIVE_SSH + i)
-        .map((n) => `<option value="${n}"${n === Math.max(
-          CAP_OVERRIDE_MIN_LIVE_SSH, state.maxLiveSsh + 1)
+      ${[...new Set([2, 3, 4, 8, 16, 64, 256,
+          Math.min(CAP_OVERRIDE_MAX_LIVE_SSH, Math.max(
+            CAP_OVERRIDE_MIN_LIVE_SSH, state.maxLiveSsh + 1))])]
+        .sort((a, b) => a - b)
+        .map((n) => `<option value="${n}"${n === Math.min(
+          CAP_OVERRIDE_MAX_LIVE_SSH, Math.max(
+            CAP_OVERRIDE_MIN_LIVE_SSH, state.maxLiveSsh + 1))
           ? " selected" : ""}>${n} live ssh grants</option>`).join("")}
     </select>
     <label for="queue-duration">override lasts</label>
