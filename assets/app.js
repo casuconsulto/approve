@@ -1771,11 +1771,12 @@ function initQueueHome(params, savedNode) {
     open,
     className: "queue-section",
     bodyHtml: `
-      <p>proposals queue fifo; one is signable at a time and the ssh
-      cap is 1 live grant by default. load a node's queue to see live
-      ssh grants, the signable proposal, and what is queued behind
-      it — and, only if you choose, sign a cap override admitting one
-      specific queued ssh proposal. admission is not approval.</p>
+      <p>proposals queue fifo; up to max_signable (default 64) are
+      signable at once, each with its own signing page. load a node's
+      queue to see live ssh grants, every signable proposal, and what
+      is queued or blocked behind them — and, only if you choose,
+      sign a cap override admitting one specific queued ssh proposal.
+      admission is not approval.</p>
       <label for="queue-node">node id</label>
       <input id="queue-node" type="text" autocomplete="off"
              autocapitalize="none" spellcheck="false"

@@ -29,11 +29,16 @@ credentials all live in other repos (see "related" below).
   trust root, and enrollment is never remote-only.
 - **proposal queue + cap override** (bare page queue card,
   `?queue=<node_id>`, and on proposal pages whose payload carries
-  queue fields): proposals queue fifo with one signable at a time;
-  the expandable queue view shows live ssh grants (purpose,
-  fingerprint, expiry), the signable proposal, and queued
-  proposals with position + blocked reason, naming the blocker
-  (`blocked_by`: the signable proposal ahead, or the live grant /
+  queue fields): proposals queue fifo with up to `max_signable`
+  (default 64, bounds 1..256) signable at once, each its own
+  request/nonce and signing page (`signables[]`; `signable` is the
+  compat first entry, and an old agent sending only it reads as a
+  one-entry list); the expandable queue view shows live ssh grants
+  (purpose, fingerprint, expiry), every signable proposal linked
+  to its page with its consequence line + asked-again badge, and
+  queued/blocked proposals with position + blocked reason, naming
+  the blocker (`blocked_by`: a signable proposal ahead, or the
+  live grant /
   cooldown holding the cap — "blocked by ssh <purpose> (<id>)
   until <expiry>"). payloads without
   queue fields (old agent) render unchanged. the bare page

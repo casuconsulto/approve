@@ -356,3 +356,103 @@ test("app.js: queue home auto-loads saved/param node, opens on blocked-on-cap (o
   assert.match(home, /if \(hasBlockedOnCap\(state\)\) \{/);
   assert.match(home, /outer\.open = true;/);
 });
+
+test("multiple signable: list, compat first, links, blocked, identity (oz dec 30)", () => {
+  const s = normalizeQueueState({ node_id: "n", queue: {
+    max_live_ssh: 64, max_signable: 64, live_ssh_grants: [],
+    signable: { request_id: "req-1", kind: "ssh", purpose: "first" },
+    signables: [
+      { request_id: "req-1", kind: "ssh", purpose: "first shell",
+        expires_at: "2026-12-31T00:00:00Z",
+        identity: { ask_count: 3,
+          last_asked_at: "2026-12-30T20:00:00Z",
+          dedupe_key: "abc123",
+          consequence: { yes: "authorizes one ephemeral ssh key",
+            line: "yes: authorizes one ephemeral ssh key. no: nothing." } } },
+      { request_id: "req-2", kind: "exec", purpose: "run tests" },
+      { request_id: "req-2", kind: "exec", purpose: "dupe drops" },
+      { kind: "grant", purpose: "no id drops" },
+      { request_id: "req-3", kind: "grant", purpose: "write files" },
+    ],
+    queued: [
+      { request_id: "ssh-q1", kind: "ssh", purpose: "blocked shell",
+        position: 1, queue_state: "blocked-on-cap",
+        blocked_reason: "blocked-on-cap",
+        blocked_by: { request_id: "req-1", kind: "ssh",
+          purpose: "first shell" } },
+      { request_id: "ssh-q2", kind: "ssh", purpose: "waiting shell",
+        position: 2, queue_state: "queued" },
+    ],
+    cap_override: null,
+  } });
+  assert.equal(s.maxSignable, 64);
+  assert.deepEqual(s.signables.map((e) => e.id),
+    ["req-1", "req-2", "req-3"]);
+  assert.equal(s.signable.id, "req-1");
+  // asked-again + consequence preserved on the entry
+  assert.equal(s.signables[0].ask.count, 3);
+  assert.equal(s.signables[0].consequence.source, "relay");
+  assert.match(s.signables[0].consequence.line, /ephemeral ssh key/);
+  // blocked names its blocker; plain queued counts the signables
+  assert.match(s.queued[0].blockedReason,
+    /blocked by ssh first shell \(req-1\)/);
+  assert.equal(s.queued[1].blockedReason,
+    "waiting fifo behind 3 signable proposals");
+  const html = queueSectionHtml(s, { open: true });
+  assert.match(html, /proposal queue — 0 live ssh · 3 signable · 2 queued/);
+  assert.match(html, /signable proposals \(3\)/);
+  assert.match(html, /signable cap 64/);
+  // every signable links to its own signing page; queued do not
+  for (const id of ["req-1", "req-2", "req-3"]) {
+    assert.ok(html.includes(`href="/?request=${id}"`), id);
+  }
+  assert.ok(!html.includes('href="/?request=ssh-q1"'));
+  assert.ok(!html.includes("dupe drops"));
+  // consequence line + asked-again badge render in the list
+  assert.ok(html.includes(
+    "yes: authorizes one ephemeral ssh key. no: nothing."));
+  assert.match(html, /asked again ×3/);
+  // blocked entry still listed with its reason
+  assert.ok(html.includes("blocked shell"));
+  assert.ok(html.includes("#1 · blocked by ssh first shell (req-1)"));
+});
+
+test("signables compat: old signable-only, stale single, max_signable bounds", () => {
+  // old agent: only signable, no max_signable -> one-entry list, 64
+  const old = normalizeQueueState({ node_id: "n", queue: {
+    max_live_ssh: 1, live_ssh_grants: [],
+    signable: { request_id: "req-old", kind: "grant",
+      purpose: "old ask" },
+    queued: [], cap_override: null } });
+  assert.deepEqual(old.signables.map((e) => e.id), ["req-old"]);
+  assert.equal(old.signable.id, "req-old");
+  assert.equal(old.maxSignable, 64);
+  const oldHtml = queueSectionHtml(old);
+  assert.match(oldHtml, /1 signable · 0 queued/);
+  assert.ok(oldHtml.includes('href="/?request=req-old"'));
+  // list wins over a stale single; empty list means none signable
+  const stale = normalizeQueueState({ node_id: "n", queue: {
+    signable: { request_id: "req-stale", kind: "ssh" },
+    signables: [{ request_id: "req-a", kind: "ssh" }],
+    queued: [] } });
+  assert.equal(stale.signable.id, "req-a");
+  const none = normalizeQueueState({ node_id: "n", queue: {
+    signable: { request_id: "req-stale", kind: "ssh" },
+    signables: [], queued: [] } });
+  assert.deepEqual(none.signables, []);
+  assert.equal(none.signable, null);
+  assert.match(queueSectionHtml(none), /nothing signable right now/);
+  // max_signable validation: 1..256 kept, else default 64
+  for (const [raw, want] of [[1, 1], [2, 2], [256, 256],
+      [0, 64], [257, 64], [2.5, 64], ["64", 64], [undefined, 64]]) {
+    const s = normalizeQueueState({ node_id: "n", queue: {
+      max_signable: raw, signables: [], queued: [] } });
+    assert.equal(s.maxSignable, want, String(raw));
+  }
+  // top-level signables carrier (no queue object)
+  const top = normalizeQueueState({ node_id: "n",
+    signables: [{ request_id: "req-top", kind: "ssh" }],
+    max_signable: 4, queued: [] });
+  assert.deepEqual(top.signables.map((e) => e.id), ["req-top"]);
+  assert.equal(top.maxSignable, 4);
+});

@@ -14,10 +14,21 @@
 //     { node_id,
 //       queue: {
 //         max_live_ssh: 1,                  // current cap
+//         max_signable: 64,                 // signable cap (1..256,
+//                                           // default 64; oz dec 30)
 //         live_ssh_grants: [{ id, purpose|reason, fingerprint,
 //                             expires_at, user }],
-//         signable: { request_id|id, kind, purpose|reason,
-//                     expires_at } | null,  // the one signable
+//         signables: [{ request_id|id, kind, purpose|reason,
+//                       expires_at, fingerprint, identity }],
+//                                           // every proposal
+//                                           // signable right now,
+//                                           // each its own
+//                                           // request_id/nonce
+//         signable: { ... } | null,         // compat: first of
+//                                           // signables (an old
+//                                           // agent sending only
+//                                           // this reads as a
+//                                           // one-entry list)
 //         queued: [{ request_id|id, kind, purpose|reason,
 //                    position, queue_state|status, blocked_reason,
 //                    blocked_by: { request_id, kind, purpose,
@@ -130,6 +141,13 @@ function normalizeProposalEntry(e, fallbackPosition) {
     // coalesced_into, consequence.js precedence), null on a
     // first ask.
     ask: normalizeAskCount(e),
+    // consequence (approval-card-identity): normalized per kind;
+    // the queue list renders it only when the relay supplied it
+    // (source "relay") -- a templated fallback per entry would
+    // bury the list, and the proposal page carries the full
+    // block either way.
+    consequence: normalizeConsequence(
+      e, firstStr(e.kind, e.action) || "grant"),
   };
 }
 
@@ -150,7 +168,7 @@ export function isBlockedOnCapEntry(entry, state) {
   }
   if (isCapToken(entry.status) || isCapToken(entry.agentBlockedReason)
       || isCapToken(entry.blockedReason)) return true;
-  return !!state && !state.signable
+  return !!state && !(state.signables || []).length
     && state.liveSshGrants.length >= state.maxLiveSsh;
 }
 export function blockedOnCapHead(state) {
@@ -195,8 +213,12 @@ export function blockedReasonFor(entry, state, fmtTime) {
         + `cap of ${state.maxLiveSsh}`
       : "blocked on the ssh cap";
   }
-  if (state.signable) {
+  const signableCount = (state.signables || []).length;
+  if (signableCount === 1) {
     return "waiting fifo behind the signable proposal";
+  }
+  if (signableCount > 1) {
+    return `waiting fifo behind ${signableCount} signable proposals`;
   }
   if (entry.position > 1) {
     return `waiting fifo behind #${entry.position - 1}`;
@@ -274,20 +296,43 @@ export function normalizeQueueState(payload) {
     : isObj(q.active) ? q.active
     : isObj(payload.signable_proposal) ? payload.signable_proposal
     : null;
+  // multiple signable (oz dec 30): signables[] is the list, each
+  // entry its own request_id/nonce; signable is the compat first
+  // entry. A list, when present, wins over a stale single; an
+  // old agent sending only signable reads as a one-entry list.
+  // Duplicate ids keep the first (promotion order).
+  const signablesRaw = firstArr(q.signables, payload.signables);
+  const signables = [];
+  const seenSignable = new Set();
+  for (const raw of signablesRaw || (signableRaw ? [signableRaw] : [])) {
+    const entry = normalizeProposalEntry(raw, 0);
+    if (!entry || seenSignable.has(entry.id)) continue;
+    seenSignable.add(entry.id);
+    signables.push(entry);
+  }
   const hasQueue = isObj(payload.queue) || liveRaw !== null
     || queuedRaw !== null || signableRaw !== null
+    || signablesRaw !== null
     || q.max_live_ssh !== undefined || q.cap !== undefined
+    || q.max_signable !== undefined
     || isObj(q.cap_override);
   if (!hasQueue) return null;
 
   const maxLiveSsh = Number.isInteger(q.max_live_ssh) && q.max_live_ssh > 0
     ? q.max_live_ssh
     : Number.isInteger(q.cap) && q.cap > 0 ? q.cap : 1;
+  // max_signable: 1..256, default 64 when absent/out of range
+  // (the settings default the agent polls).
+  const maxSignable = Number.isInteger(q.max_signable)
+    && q.max_signable >= 1 && q.max_signable <= 256
+    ? q.max_signable : 64;
   const state = {
     nodeId: firstStr(q.node_id, payload.node_id),
     maxLiveSsh,
+    maxSignable,
     liveSshGrants: (liveRaw || []).map(normalizeLiveGrant).filter(Boolean),
-    signable: signableRaw ? normalizeProposalEntry(signableRaw, 0) : null,
+    signables,
+    signable: signables[0] || null,
     queued: (queuedRaw || [])
       .map((e, i) => normalizeProposalEntry(e, i + 1))
       .filter(Boolean)
@@ -353,8 +398,16 @@ function liveGrantHtml(grant, fmtTime) {
   </li>`;
 }
 
-function proposalEntryHtml(entry, fmtTime, extra = "") {
+function proposalEntryHtml(entry, fmtTime, extra = "", opts = {}) {
   const askBadge = askCountBadgeHtml(entry.ask, { fmtTime });
+  // relay-supplied consequence line (approval-card-identity):
+  // the composed line when sent, else the yes sentence. A
+  // client-templated fallback stays off the list (see
+  // normalizeProposalEntry); the proposal page shows the full
+  // yes/no/expiry/scope block.
+  const consequence = entry.consequence
+    && entry.consequence.source === "relay"
+    ? entry.consequence.line || entry.consequence.yes : "";
   return `<li class="queue-entry">
     <span class="queue-entry-title"><span class="chip">${esc(entry.kind)}</span>${
       esc(entry.purpose || entry.id)}</span>
@@ -364,13 +417,20 @@ function proposalEntryHtml(entry, fmtTime, extra = "") {
       ? `<span class="mono hash-full">${esc(entry.fingerprint)}</span>` : ""}
     ${entry.expiresAt
       ? `<span class="mut">expires ${esc(fmtTime(entry.expiresAt))}</span>` : ""}
+    ${consequence
+      ? `<span class="mut">${esc(consequence)}</span>` : ""}
+    ${opts.signableLink
+      ? `<a href="/?request=${encodeURIComponent(entry.id)}">open signable proposal</a>`
+      : ""}
     ${extra}
   </li>`;
 }
 
 // the queue view: an expandable section (interface pattern —
 // more than 2-3 items, heading click expands) showing live ssh
-// grants, the signable proposal, queued proposals with position
+// grants, every signable proposal (each linked to its own
+// signing page; oz dec 30 multiple signable), queued proposals
+// with position
 // + blocked reason, and the deliberate cap-override process.
 // opts: {fmtTime, open}. control ids are queue-* prefixed; app.js
 // binds them after inserting this html. a blocked-on-cap head
@@ -383,8 +443,11 @@ export function queueSectionHtml(state, opts = {}) {
   const fmtTime = opts.fmtTime || ((rfc) => rfc);
   const queuedSsh = state.queued.filter((e) => e.kind === "ssh");
   const preselected = blockedOnCapHead(state);
+  const signables = state.signables
+    || (state.signable ? [state.signable] : []);
   const counts = `${state.liveSshGrants.length} live ssh · `
-    + `${state.signable ? "1 signable · " : ""}${state.queued.length} queued`;
+    + `${signables.length ? `${signables.length} signable · ` : ""}`
+    + `${state.queued.length} queued`;
 
   const overrideHtml = queuedSsh.length ? `
     <h4>override the ssh cap</h4>
@@ -459,7 +522,8 @@ export function queueSectionHtml(state, opts = {}) {
 
   const bodyHtml = `
     <p class="mut">node <span class="mono">${esc(state.nodeId || "?")}</span>
-      · ssh cap ${state.maxLiveSsh} live grant${state.maxLiveSsh === 1 ? "" : "s"}${
+      · ssh cap ${state.maxLiveSsh} live grant${state.maxLiveSsh === 1 ? "" : "s"}
+      · signable cap ${state.maxSignable ?? 64}${
       state.capOverride ? ` · override active: cap ${
         state.capOverride.maxLiveSsh ?? "?"} until ${
         esc(state.capOverride.expiresAt || "?")}` : ""}</p>
@@ -468,9 +532,11 @@ export function queueSectionHtml(state, opts = {}) {
       ? `<ul class="queue-list">${state.liveSshGrants
           .map((g) => liveGrantHtml(g, fmtTime)).join("")}</ul>`
       : `<p class="mut">no live ssh grants.</p>`}
-    <h4>signable proposal</h4>
-    ${state.signable
-      ? `<ul class="queue-list">${proposalEntryHtml(state.signable, fmtTime)}</ul>`
+    <h4>signable proposals (${signables.length})</h4>
+    ${signables.length
+      ? `<ul class="queue-list">${signables.map((e) =>
+          proposalEntryHtml(e, fmtTime, "", { signableLink: true }))
+          .join("")}</ul>`
       : `<p class="mut">nothing signable right now.</p>`}
     <h4>queued proposals (${state.queued.length})</h4>
     ${state.queued.length
