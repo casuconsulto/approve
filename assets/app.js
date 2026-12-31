@@ -26,9 +26,7 @@ import { expandableHtml } from "./ui-patterns.js";
 import {
   RelayRefusal, relayErrorHtml, ceremonyErrorHtml, normalizeNotifyCode,
 } from "./errors.js";
-import {
-  initDeck, passkeyLoginOptions, buildPasskeyAssertion,
-} from "./deck.js";
+import { initDeck } from "./deck.js";
 import {
   approverCredentialDescriptors, approverRegistryBannerHtml,
   PASSKEY_TRANSPORTS, DEVICE_BOUND_NOTE,
@@ -108,10 +106,10 @@ async function getAssertion(challenge, allowCredentials) {
   if (!cred) throw new Error("no credential returned");
   return cred;
 }
-// proposal signing is approver-only (registries.js): both
-// registries share this rp, so without allowCredentials the
-// authenticator offers the approve login passkey too, and the
-// laptop refuses it as unenrolled — burning the proposal
+// proposal signing is approver-only (registries.js): without
+// allowCredentials the authenticator may offer another
+// passkey, and the laptop refuses it as unenrolled — burning
+// the proposal
 // (dec 18 ssh incident). loadProposal sets this from the agent
 // payload: null = old agent, unknown set, banner warns and oz
 // picks by hand; [] = no approver enrolled, refuse before the
@@ -121,8 +119,8 @@ async function signingAssertion(challenge) {
   if (Array.isArray(proposalApproverDescriptors)
       && proposalApproverDescriptors.length === 0) {
     throw new Error("no local-agent approver enrolled on the " +
-      "laptop (approvers.json empty) — an approve login " +
-      "passkey cannot sign proposals. enroll one: elevated " +
+      "laptop (approvers.json empty) — the IdP login session " +
+      "cannot sign proposals. enroll one: elevated " +
       "cli, local-agent approve enroll --name <name>, enter " +
       "the one-time code on this page's home screen, confirm " +
       "the fingerprint in the cli, then re-propose. " +
@@ -167,7 +165,7 @@ async function loadProposal(requestId) {
     // the cap override below signs with the approver registry,
     // so the descriptors must be set on this path too — without
     // them the ceremony is unconstrained and oz gets offered the
-    // wrong registry / nothing to sign with (dec 24).
+    // a non-approver key / nothing to sign with (dec 24).
     proposalApproverDescriptors =
       approverCredentialDescriptors(body, b64urlDecode);
     const askBadge = askCountBadgeHtml(normalizeAskCount(body), { fmtTime });
@@ -1282,10 +1280,10 @@ function renderEnrollment(payload, prefilledCode) {
     <div class="card">
       <h2>enroll local-agent approver “${esc(payload.key_name)}”</h2>
       <p><strong>this is the proposal-signing registry</strong>
-      (approvers.json on the laptop), not the approve login
-      passkey. the key created here is the one that can sign
-      grant/update/exec/ssh proposals; a login passkey saved
-      through deck cards cannot.</p>
+      (approvers.json on the laptop), not the IdP login. the key
+      created here is the one that can sign
+      grant/update/exec/ssh proposals; the IdP session that
+      opens deck cards signs nothing.</p>
       <dl class="scope">
         <dt>node</dt><dd class="mono">${esc(payload.node_id)}</dd>
         <dt>ceremony expires</dt><dd>${esc(fmtTime(payload.expires_at))}
@@ -1413,11 +1411,11 @@ function renderEnrollment(payload, prefilledCode) {
 //
 // push tells oz a proposal exists and opens it on tap; it carries no
 // authority. subscribing needs a one-time code from the local cli
-// (`local-agent approve notify-code`) — or, since dec 17, a
-// registered approve login passkey assertion (relay-verified, purpose
-// subscribe) — so the relay only rings devices oz enrolled. the
-// code path stays. every failure here leaves the approval flow
-// untouched — worst case tacitus keeps sending links in chat.
+// (`local-agent approve notify-code`) — or the signed-in deck
+// session (unified-auth IdP login, approve:settings:write) — so
+// the relay only rings devices oz enrolled. the code path stays.
+// every failure here leaves the approval flow untouched — worst
+// case tacitus keeps sending links in chat.
 
 function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return Promise.resolve(null);
@@ -1440,7 +1438,7 @@ async function fetchVapidKey() {
 function initNotify(params) {
   const card = $("#notify-card");
   const btn = $("#notify-btn");
-  const passkeyBtn = $("#notify-passkey-btn");
+  const passkeyBtn = $("#notify-session-btn");
   const input = $("#notify-code");
   const say = (html, cls = "") => {
     $("#notify-status").innerHTML =
@@ -1512,9 +1510,10 @@ function initNotify(params) {
   })();
 
   // shared tail: permission -> push subscription -> relay post.
-  // authorizeFields is {code} or {assertion} (passkey, dec 17);
+  // authorizeFields is {code}, or {} with the deck session
+  // bearer in the authorization header (IdP login session);
   // the relay accepts either, code path unchanged.
-  async function enableNotifications(authorizeFields) {
+  async function enableNotifications(authorizeFields, headers = {}) {
     btn.disabled = true;
     passkeyBtn.disabled = true;
     try {
@@ -1558,7 +1557,7 @@ function initNotify(params) {
       }
       const json = sub.toJSON();
       const { status: httpCode } = await relayFetch("/page/push/subscribe", {
-        method: "POST",
+        method: "POST", headers,
         body: JSON.stringify({
           ...authorizeFields,
           subscription: {
@@ -1592,68 +1591,31 @@ function initNotify(params) {
     if (!code) {
       say("enter the one-time code from " +
         "<code>local-agent approve notify-code</code> first — or " +
-        "use “enable with approve login passkey” if one is " +
-        "registered.", "red");
+        "use “enable while signed in” after logging in to deck " +
+        "cards above.", "red");
       return;
     }
     await enableNotifications({ code });
   });
 
-  // passkey alternative: relay challenge (purpose subscribe) ->
-  // credentials.get -> assertion rides the subscribe post instead
-  // of a code. only works once an approve login passkey is registered
-  // (deck settings, after a passcode login); every failure says
-  // the code flow below still works.
+  // signed-in alternative: the deck session bearer (IdP login,
+  // approve:settings:write) rides the subscribe post instead of
+  // a code. no session -> say so; the code flow below still works.
   passkeyBtn.addEventListener("click", async () => {
-    if (!window.PublicKeyCredential) {
-      say("<strong>no passkey support in this browser.</strong> " +
-        "the one-time code below still works.", "red");
+    let deckToken = null;
+    try {
+      deckToken = sessionStorage.getItem("approve.deck_token");
+    } catch { /* private mode */ }
+    if (!deckToken) {
+      say("<strong>not signed in.</strong> log in to deck cards " +
+        "above first (auth.casuconsulto.click), then this button " +
+        "works. the one-time code below works now. (the " +
+        "local-agent approver key does not work here — signing " +
+        "is a separate trust domain.)", "red");
       return;
     }
-    passkeyBtn.disabled = true;
-    try {
-      let resp;
-      try {
-        resp = await fetch(
-          "https://mcp.casuconsulto.click/deck-cards/v1" +
-          "/passkey/challenge", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ purpose: "subscribe" }),
-          });
-      } catch {
-        resp = null;
-      }
-      const body = resp ? await resp.json().catch(() => null) : null;
-      if (!resp || resp.status !== 200 || !body || !body.challenge) {
-        say("<strong>passkey notifications unavailable</strong> " +
-          "(relay challenge failed). the one-time code below " +
-          "still works.", "red");
-        return;
-      }
-      if (!body.registered) {
-        say("<strong>no approve login passkey registered " +
-          "yet.</strong> in deck cards above, tap register an " +
-          "approve login passkey and enter the passcode once, " +
-          "then this button works. (the local-agent approver " +
-          "key does not work here — different registry.) the " +
-          "one-time code below works now.", "red");
-        return;
-      }
-      const cred = await navigator.credentials.get({
-        publicKey: passkeyLoginOptions(body),
-      });
-      if (!cred) throw new Error("no credential returned");
-      await enableNotifications({
-        assertion: buildPasskeyAssertion(cred),
-      });
-    } catch (err) {
-      say("<strong>passkey didn't complete</strong> (" +
-        esc((err && err.message) || err) + "). the one-time " +
-        "code below still works.", "red");
-    } finally {
-      passkeyBtn.disabled = false;
-    }
+    await enableNotifications({},
+      { authorization: `Bearer ${deckToken}` });
   });
 }
 
@@ -1857,7 +1819,7 @@ function initQueueHome(params, savedNode) {
 function renderHome(params) {
   show("home");
   // deck section: pending + recently resolved laptop cards, or
-  // the passcode login when there is no live session.
+  // the IdP login link when there is no live session.
   initDeck({ mode: "home", show, status, esc });
   initNotify(params);
   const saved = (() => {

@@ -6,24 +6,25 @@
 // answer can mint a grant; local-agent proposals keep their own
 // flows in app.js, untouched.
 //
-// auth is the approve service's own passcode against the casu-mcp
-// relay (POST /deck-cards/v1/auth; dec 18 per-service passcodes —
-// APPROVE_PASSCODE_HASH relay-side, legacy shared hash only while
-// unset) — or, since dec 17, a registered approve login
-// passkey (POST /deck-cards/v1/passkey/login, relay-
-// verified; registration bootstrapped from a passcode session).
-// passcode stays as the permanent fallback. either way the relay
-// issues the same short-lived bearer.
+// auth is the unified-auth IdP (slice 2 cluster F): login is a
+// top-level navigation to the casu-mcp backend
+// (GET /deck-cards/v1/auth/login), which runs code+PKCE against
+// auth.casuconsulto.click as client approve — this static pwa
+// cannot hold the client secret — and returns here with the
+// session bearer in the url fragment. the passcode form and the
+// approve-login passkey are removed; deck answers still sign
+// nothing and cannot mint a grant, and signing local-agent
+// proposals still takes the separate approver key enrolled on
+// the laptop.
 // the token lives in sessionStorage, deliberately not
 // localStorage: on ios the installed pwa keeps sessionStorage
 // across app switches within a session, so a push tap -> login ->
 // answer -> switch away and back stays logged in, but a cold
 // start (app fully closed) drops the bearer instead of leaving a
-// standing credential on the device. the trade is a passcode
-// re-entry after cold starts; the relay session is short-lived
-// anyway and a 401 lands back on the login form with the deep
-// link preserved.
-//
+// standing credential on the device. the relay session is
+// short-lived (~12h) anyway and a 401 lands back on the login
+// link with the deep link preserved.
+
 // the pure half (policy/countdown/validation/payload/wording)
 // mirrors desktop laplaya-core Dialogue.cs so both surfaces gate
 // and word answers the same way; node tests import it directly.
@@ -35,7 +36,7 @@ import { HISTORY_API, initHistoryExplorer } from "./history.js";
 export const DECK_API = "https://mcp.casuconsulto.click/deck-cards/v1";
 // card bus (phases 1-2, dec 16 2026): surfaces answer on the
 // bus; the build-91 deck relay above stays the fallback when
-// the bus is unreachable. same passcode session is the phone
+// the bus is unreachable. same IdP session is the phone
 // surface credential + global-allow admin.
 export const BUS_API = "https://mcp.casuconsulto.click/cards/v1";
 export const APPROVAL_KEY = "__approval"; // reserved, as on desktop
@@ -375,13 +376,13 @@ export const BUS_POLICY_CLASSES = [
 ];
 
 // bus answer payload: the deck payload plus the hash-bound
-// signed-answer structure. signature is null in v1: a passkey
-// *login* session names itself passkey-session here (and the
-// relay token carries the same fact, so the bus audit agrees),
-// but per-card passkey signing is still the named gap, never
-// faked — grant cards are not bus cards.
+// signed-answer structure. signature is null in v1: the IdP
+// session names itself idp-session here (and the relay token
+// carries the same fact, so the bus audit agrees), but per-card
+// signing is still the named gap, never faked — grant cards
+// are not bus cards.
 export function buildBusAnswerPayload(card, answers,
-    authMethod = "passcode-session") {
+    authMethod = "idp-session") {
   const payload = buildAnswerPayload(card, answers);
   return {
     ...payload,
@@ -390,224 +391,54 @@ export function buildBusAnswerPayload(card, answers,
       card_hash: card ? card.card_hash : null,
       decision: payload.decision,
       surface: "phone",
-      auth_method: authMethod === "passkey-session"
-        ? "passkey-session" : "passcode-session",
+      auth_method: "idp-session",
       signature: null,
     },
   };
 }
 
-// --- pure: approve login passkey (dec 17) --------------------------------------
-// relay-verified passkey alongside the passcode: challenge from
-// POST /deck-cards/v1/passkey/challenge, assertion/registration
-// payloads back to the relay. rp is this origin, UV required.
-// this is the approve LOGIN registry (casu-mcp passkeys.json):
-// it opens the approve session and signs nothing. the
-// local-agent proposal-signing approver is a different
-// credential in a different store (approvers.json on the
-// laptop) under the SAME rp — see assets/registries.js. every
-// label here says "approve login" so the two never blur.
+// --- pure: IdP login (unified-auth slice 2) -------------------------------
+// one door: a top-level navigation to the backend login leg,
+// which redirects through auth.casuconsulto.click and returns
+// with the session bearer in the fragment. returnTo is the
+// approve-origin path+query to land back on (deep link kept).
 
-export const PASSKEY_RP_ID = "approve.casuconsulto.click";
-
-export function b64urlEncodeBytes(bytes) {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  let binary = "";
-  for (const byte of view) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_")
-    .replace(/=+$/, "");
+export function deckLoginUrl(returnTo = "/") {
+  const safe = typeof returnTo === "string"
+    && returnTo.startsWith("/") && !returnTo.startsWith("//")
+    ? returnTo : "/";
+  return `${DECK_API}/auth/login?return=${encodeURIComponent(safe)}`;
 }
 
-export function b64urlDecodeBytes(text) {
-  const padded = String(text).replace(/-/g, "+").replace(/_/g, "/")
-    + "=".repeat((4 - (String(text).length % 4)) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
-}
-
-// transports ride every descriptor (oz dec 20 shared-auth
-// shape): the casu-mcp legacy challenge returns credential ids
-// only, stripping the transports webauthn.py stored, so without
-// this the browser is never told hybrid is allowed and desktop
-// loses the cross-device qr offer. internal = this device /
-// synced credential manager, hybrid = phone as authenticator.
-function credentialDescriptors(ids) {
-  return (Array.isArray(ids) ? ids : [])
-    .filter((id) => typeof id === "string" && id !== "")
-    .map((id) => ({ type: "public-key", id: b64urlDecodeBytes(id),
-      transports: ["internal", "hybrid"] }));
-}
-
-// navigator.credentials.get options from a relay challenge body.
-export function passkeyLoginOptions(challengeBody) {
-  return {
-    challenge: b64urlDecodeBytes(challengeBody.challenge),
-    rpId: challengeBody.rp_id || PASSKEY_RP_ID,
-    allowCredentials: credentialDescriptors(
-      challengeBody.allow_credentials),
-    userVerification: "required",
-    timeout: 120000,
-  };
-}
-
-// navigator.credentials.create options: attestation none (the
-// relay parses the COSE key out of authData itself), resident
-// key required (oz dec 20 shared-auth shape: discoverable /
-// synced, one credential everywhere, no per-device copy), UV
-// required. rp id comes from the server challenge body — see
-// the rp audit in assets/registries.js before touching it.
-export function passkeyRegisterOptions(challengeBody) {
-  return {
-    challenge: b64urlDecodeBytes(challengeBody.challenge),
-    rp: { id: challengeBody.rp_id || PASSKEY_RP_ID,
-          name: "approve login (deck cards, signs nothing)" },
-    user: {
-      id: new TextEncoder().encode("oz-approve"),
-      name: "oz (approve login)",
-      displayName: "oz (approve login)",
-    },
-    pubKeyCredParams: [
-      { type: "public-key", alg: -7 },    // ES256
-      { type: "public-key", alg: -8 },    // EdDSA
-      { type: "public-key", alg: -257 },  // RS256
-    ],
-    authenticatorSelection: {
-      residentKey: "required",
-      userVerification: "required",
-    },
-    attestation: "none",
-    excludeCredentials: credentialDescriptors(
-      challengeBody.exclude_credentials
-        || challengeBody.allow_credentials),
-    timeout: 120000,
-  };
-}
-
-// assertion credential -> relay payload (same shape app.js sends
-// the agent for proposals).
-export function buildPasskeyAssertion(cred) {
-  return {
-    credential_id: b64urlEncodeBytes(cred.rawId),
-    authenticator_data: b64urlEncodeBytes(
-      cred.response.authenticatorData),
-    client_data_json: b64urlEncodeBytes(cred.response.clientDataJSON),
-    signature: b64urlEncodeBytes(cred.response.signature),
-  };
-}
-
-// registration credential -> relay payload. transports from
-// getTransports() ride along so casu-mcp stores them
-// (webauthn.py finish_enrollment; the legacy translator already
-// forwards body.transports) and later allowCredentials can
-// preserve them end to end — dropping them here was the break
-// in that chain. absent/throwing getTransports sends none; the
-// login descriptors above still declare [internal, hybrid].
-export function buildPasskeyRegistration(cred, label = "") {
-  let transports = [];
-  try {
-    const got = cred.response.getTransports
-      ? cred.response.getTransports() : [];
-    if (Array.isArray(got)) {
-      transports = got.filter((t) => typeof t === "string" && t);
-    }
-  } catch { /* authenticator would not say; store none */ }
-  return {
-    credential_id: b64urlEncodeBytes(cred.rawId),
-    attestation_object: b64urlEncodeBytes(
-      cred.response.attestationObject),
-    client_data_json: b64urlEncodeBytes(cred.response.clientDataJSON),
-    transports,
-    label,
-  };
-}
-
-
-// --- pure: login form shape (dec 18) --------------------------------------
-// the passcode form is first and primary, always: dec 18 oz hit
-// "no passkey registered for dashboard" as a dead end because the
-// passkey button sat primary on top, its failure re-rendered the
-// login (wiping the typed passcode), and the passcode form sat
-// below it under a dashboard name. passkey is the secondary path;
-// when the relay says none is registered the button becomes an
-// enabled register path (dec 18 evening: a greyed-out button read
-// as broken — the login registry really was empty; oz's
-// enrolled approver is a different credential in a different
-// store under the same rp, which is exactly the conflation
-// assets/registries.js now names everywhere).
-// tapping it arms pendingRegister and focuses/submits the
-// passcode form; enrollment itself stays session-gated. enter in the passcode
-// field submits the form (real <form> + submit button).
-// passkeyState: "unknown" | "registered" | "unregistered" |
-// "unsupported". message is trusted html from our own wording.
-
-function escapeAttr(value) {
-  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-export function deckLoginPasskeyHtml(passkeyState = "unknown") {
-  if (passkeyState === "unregistered") {
-    return `<button id="deck-passkey-register-btn" type="button">
-        register an approve login passkey</button>
-      <p class="mut">no approve login passkey registered yet.
-      this registry is server-side (casu-mcp passkeys.json): it
-      opens deck cards and signs nothing. it is not the
-      local-agent proposal-signing approver (approvers.json on
-      the laptop) — that one can't log in here, and a login
-      passkey can't sign proposals. tap register, enter the
-      approve passcode above once, and you'll land on the
-      register button. the passcode keeps working either way.
-      enroll in an authenticator this device can reach (phone,
-      or a synced one like bitwarden) — a desktop platform
-      passkey (e.g. windows hello) is invisible to this
-      phone.</p>`;
-  }
-  if (passkeyState === "unsupported") {
-    return `<button id="deck-passkey-login-btn" type="button"
-        disabled>log in with approve login passkey</button>
-      <p class="mut">no passkey support in this browser — the
-      passcode above is the way in here.</p>`;
-  }
-  return `<button id="deck-passkey-login-btn" type="button">
-      log in with approve login passkey</button>
-    <p class="mut">or use a registered approve login passkey
-    instead — it only opens this session, it signs no
-    proposals. the passcode above always works too. if the
-    prompt offers no key on this phone, the registered one may
-    be desktop platform-bound (e.g. windows hello): that
-    credential cannot be detected here — log in with the
-    passcode and enroll once on the phone (or in a synced
-    authenticator) under settings below.</p>`;
-}
-
-export function deckLoginHtml({ message = "", passkeyState = "unknown",
-                                passcodeValue = "", wrap = false } = {}) {
+export function deckLoginHtml({ message = "", returnTo = "/",
+                                wrap = false } = {}) {
   return `
       ${wrap ? `<div class="card"><h2>deck cards</h2>` : ""}
         <p>cards parked on the laptop — approvals and questions —
-        answerable here too. log in with the approve passcode
-        (its own passcode, not the dashboard's) or a registered
-        approve login passkey. deck answers still sign nothing
-        and cannot mint a grant; the login passkey here only
-        opens the approve session — signing local-agent
-        proposals takes the separate approver key enrolled on
-        the laptop.</p>
+        answerable here too. log in via auth.casuconsulto.click.
+        deck answers still sign nothing and cannot mint a grant;
+        signing local-agent proposals takes the separate
+        approver key enrolled on the laptop.</p>
         ${message ? `<div class="banner red">${message}</div>` : ""}
-        <form id="deck-login-form">
-          <label for="deck-passcode">approve passcode</label>
-          <input id="deck-passcode" type="password"
-            autocomplete="current-password" autocapitalize="none"
-            spellcheck="false" value="${escapeAttr(passcodeValue)}">
-          <button id="deck-login-btn" class="primary"
-            type="submit">log in with passcode</button>
-        </form>
-        <div id="deck-passkey-login">
-          ${deckLoginPasskeyHtml(passkeyState)}
-        </div>
+        <p><a href="${deckLoginUrl(returnTo)}">
+          <button id="deck-login-btn" class="primary" type="button">
+            log in</button></a></p>
         <p class="mut">the session lives in this tab's session
         storage only — it survives switching apps, and is gone when
         the app fully closes.</p>
       ${wrap ? "</div>" : ""}`;
+}
+
+// fragment handoff from the backend callback:
+// #deck_token=...&deck_exp=... or #deck_login_error=...
+export function parseDeckFragment(hash) {
+  const params = new URLSearchParams(
+    String(hash || "").replace(/^#/, ""));
+  const token = params.get("deck_token");
+  if (token) return { token, exp: params.get("deck_exp") };
+  const error = params.get("deck_login_error");
+  if (error) return { error };
+  return null;
 }
 
 // --- dom surface ------------------------------------------------------------
@@ -624,18 +455,39 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
 
   let token = null;
   let tokenExp = null;
-  // how this session was minted: "passkey-session" when the
-  // passkey login issued it, else passcode. rides into the bus
-  // signed_answer auth_method; the relay token carries the same
-  // fact server-side, so the audit doesn't trust this copy.
-  let authMethod = "passcode-session";
+  // the only session mint now is the IdP login; rides into the
+  // bus signed_answer auth_method, and the relay token carries
+  // the same fact server-side, so the audit doesn't trust this.
+  const authMethod = "idp-session";
   try {
     token = sessionStorage.getItem(TOKEN_KEY);
     tokenExp = sessionStorage.getItem(EXP_KEY);
-    if (sessionStorage.getItem(AUTH_METHOD_KEY) === "passkey-session") {
-      authMethod = "passkey-session";
-    }
   } catch { /* private mode: login still works, just not remembered */ }
+  // fragment handoff from the backend callback (see header):
+  // store the bearer, scrub the fragment so it never sits in
+  // the url/history. a login error surfaces on the login view.
+  let loginError = "";
+  const fragment = parseDeckFragment(location.hash);
+  if (fragment) {
+    history.replaceState(null, "",
+      location.pathname + location.search);
+    if (fragment.token) {
+      token = fragment.token;
+      tokenExp = fragment.exp;
+      try {
+        sessionStorage.setItem(TOKEN_KEY, token);
+        if (tokenExp) sessionStorage.setItem(EXP_KEY, tokenExp);
+        sessionStorage.setItem(AUTH_METHOD_KEY, authMethod);
+      } catch { /* see above */ }
+    } else if (fragment.error) {
+      loginError = fragment.error === "no-approve-scope"
+        ? "<strong>this account holds no approve scope.</strong> " +
+          "the IdP login worked; approve:cards:read (or answer) " +
+          "is not granted to it."
+        : "<strong>login didn't complete</strong> (" +
+          fragment.error + "). try again.";
+    }
+  }
 
   let card = null;          // detail: current card as last fetched
   let answers = {};         // detail: in-progress answers, survive polls
@@ -647,11 +499,9 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   let pauseSent = false;
   let pauseTimer = null;
 
-  const saveSession = (newToken, exp, method = "passcode-session") => {
-    token = newToken;
+  const saveSession = (newToken, exp) => {
+    token = sessionStorage.getItem(TOKEN_KEY);
     tokenExp = exp === undefined ? null : exp;
-    authMethod = method === "passkey-session"
-      ? "passkey-session" : "passcode-session";
     try {
       sessionStorage.setItem(TOKEN_KEY, token);
       sessionStorage.setItem(AUTH_METHOD_KEY, authMethod);
@@ -662,7 +512,6 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   const clearSession = () => {
     token = null;
     tokenExp = null;
-    authMethod = "passcode-session";
     try {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(EXP_KEY);
@@ -732,8 +581,8 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     }
     if (code === 503) {
       return "<strong>deck cards not configured on the relay</strong> " +
-        "(503 — no approve passcode hash set). desktop answering " +
-        "is unaffected.";
+        "(503 — the IdP client secret is not installed on the relay). " +
+        "desktop answering is unaffected.";
     }
     return `<strong>relay error (${code}).</strong> desktop answering ` +
       "is unaffected; retry may work.";
@@ -747,175 +596,16 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
   }
 
   // --- login ---------------------------------------------------------------
-
-  // passkey login: relay challenge -> credentials.get (UV
-  // required, rp approve.casuconsulto.click) -> relay verifies
-  // and issues the same session token as the passcode. secondary
-  // to the passcode form (dec 18): the form renders first and
-  // primary, the relay's registered state is probed on render so
-  // an unregistered passkey shows disabled-with-note instead of
-  // a clickable dead end, and every re-render preserves whatever
-  // passcode is already typed.
-  let passkeyState = window.PublicKeyCredential
-    ? "unknown" : "unsupported";
-  let passkeyProbing = false;
-  // armed by the register button (or ?register-passkey=1 from a
-  // detail deep link): after the passcode login lands, scroll
-  // straight to the register section instead of leaving oz to
-  // hunt for it below the card list.
-  let pendingRegister = mode === "home"
-    && new URLSearchParams(location.search).has("register-passkey");
-
-  async function probePasskeyRegistered() {
-    if (passkeyState !== "unknown" || passkeyProbing) return;
-    passkeyProbing = true;
-    try {
-      const { status: code, body } = await deckFetch(
-        "/passkey/challenge", {
-          method: "POST", auth: false, body: { purpose: "login" },
-        });
-      if (code === 200 && body && typeof body.registered === "boolean") {
-        passkeyState = body.registered ? "registered" : "unregistered";
-        // update only the passkey section in place — a full
-        // re-render here is what used to wipe a typed passcode.
-        const el = root.querySelector("#deck-passkey-login");
-        if (el) {
-          el.innerHTML = deckLoginPasskeyHtml(passkeyState);
-          wirePasskeyButton();
-        }
-      }
-      // probe failure: leave the button enabled; clicking retries
-      // and reports, passcode form unaffected either way.
-    } finally {
-      passkeyProbing = false;
-    }
-  }
-
-  function wirePasskeyButton() {
-    const btn = root.querySelector("#deck-passkey-login-btn");
-    if (btn && !btn.disabled) {
-      btn.addEventListener("click", () => passkeyLogin(btn));
-    }
-    const reg = root.querySelector("#deck-passkey-register-btn");
-    if (reg) {
-      reg.addEventListener("click", () => {
-        pendingRegister = true;
-        const input = root.querySelector("#deck-passcode");
-        const form = root.querySelector("#deck-login-form");
-        if (input && input.value && form) {
-          form.requestSubmit(); // passcode already typed: go
-        } else if (input) {
-          input.focus();
-          status("enter the approve passcode once — then you'll " +
-            "land on the register button.");
-        }
-      });
-    }
-  }
-
-  async function passkeyLogin(btn) {
-    if (!window.PublicKeyCredential) {
-      passkeyState = "unsupported";
-      renderLogin("<strong>no passkey support in this browser.</strong> " +
-        "log in with the approve passcode above.");
-      return;
-    }
-    btn.disabled = true;
-    try {
-      const { status: code, body } = await deckFetch(
-        "/passkey/challenge", {
-          method: "POST", auth: false, body: { purpose: "login" },
-        });
-      if (code !== 200 || !body || !body.challenge) {
-        renderLogin(relayProblem(code === 200 ? 502 : code) +
-          " the passcode above still works.");
-        return;
-      }
-      if (!body.registered) {
-        passkeyState = "unregistered";
-        renderLogin("<strong>no approve login passkey " +
-          "registered yet.</strong> tap register below and " +
-          "enter the passcode once — the local-agent " +
-          "proposal-signing approver is a different credential " +
-          "(approvers.json on the laptop) and can't log in " +
-          "here, and a login passkey can't sign proposals.");
-        return;
-      }
-      passkeyState = "registered";
-      const cred = await navigator.credentials.get({
-        publicKey: passkeyLoginOptions(body),
-      });
-      if (!cred) throw new Error("no credential returned");
-      const login = await deckFetch("/passkey/login", {
-        method: "POST", auth: false,
-        body: { assertion: buildPasskeyAssertion(cred) },
-      });
-      if (login.status === 200 && login.body
-          && typeof login.body.token === "string") {
-        saveSession(login.body.token, login.body.expires_at,
-          "passkey-session");
-        status("");
-        load(); // deep link preserved, same as passcode login
-        return;
-      }
-      renderLogin(login.status === 401
-        ? "<strong>passkey refused.</strong> try again, or log in " +
-          "with the approve passcode above."
-        : relayProblem(login.status) + " the passcode above still works.");
-    } catch (err) {
-      renderLogin("<strong>passkey login didn't complete</strong> (" +
-        esc((err && err.message) || err) + "). log in with the " +
-        "approve passcode above.");
-    }
-  }
-
+  // one door: the IdP link. returnTo keeps the deep link
+  // (detail card id in the query) across the navigation.
   function renderLogin(message = "") {
     stopTimers();
-    // preserve a typed passcode across re-renders (passkey
-    // failure banners, wrong-passcode retry): same tab, same
-    // device, value oz already typed — wiping it was half the
-    // dec 18 trap.
-    const typed = root.querySelector("#deck-passcode")?.value ?? "";
     root.innerHTML = deckLoginHtml({
-      message,
-      passkeyState,
-      passcodeValue: typed,
+      message: message || loginError,
+      returnTo: location.pathname + location.search,
       wrap: mode === "detail",
     });
-    wirePasskeyButton();
-    root.querySelector("#deck-login-form")
-      .addEventListener("submit", async (event) => {
-        event.preventDefault();
-        const passcode = root.querySelector("#deck-passcode").value;
-        if (!passcode) return;
-        const btn = root.querySelector("#deck-login-btn");
-        btn.disabled = true;
-        const { status: code, body } = await deckFetch("/auth", {
-          method: "POST", auth: false, body: { passcode },
-        });
-        if (code === 200 && body && typeof body.token === "string") {
-          saveSession(body.token, body.expires_at);
-          status("");
-          if (pendingRegister && mode === "detail") {
-            // register section lives on home; sessionStorage
-            // carries the session across, cards are listed there
-            location.href = "/?register-passkey=1";
-            return;
-          }
-          load(); // deep link preserved: same url, same card
-          return;
-        }
-        btn.disabled = false;
-        renderLogin(code === 401
-          ? "<strong>wrong passcode.</strong> try again — this is " +
-            "the approve passcode, not the dashboard's."
-          : code === 429
-            ? "<strong>too many tries.</strong> wait a bit, then retry."
-            : relayProblem(code));
-      });
-    const input = root.querySelector("#deck-passcode");
-    if (input && mode === "detail") input.focus();
-    probePasskeyRegistered();
+    loginError = "";
   }
 
   function sessionExpired() {
@@ -989,11 +679,9 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     if (!el) {
       root.innerHTML =
         `<div id="deck-list"></div><div id="deck-history"></div>` +
-        `<div id="deck-passkey"></div>` +
         `<div id="deck-settings"></div>`;
       el = root.querySelector("#deck-list");
       renderHistory();
-      renderPasskeySettings();
       renderSettings();
     }
     return el;
@@ -1015,115 +703,7 @@ export function initDeck({ mode, phoneId = null, show, status, esc }) {
     });
   }
 
-  // --- passkey registration (logged-in settings) ---------------------------
-  // one-time enrollment, gated by the existing session (passcode
-  // the first time): relay challenge -> credentials.create
-  // (attestation none, UV required, resident key required) ->
-  // relay stores the public key. after this, "log in with
-  // passkey" and the notify passkey button work; the passcode
-  // stays as fallback either way.
-  function renderPasskeySettings() {
-    const el = root.querySelector("#deck-passkey");
-    if (!el || mode !== "home" || !token) return;
-    el.innerHTML = `
-      <h3 class="deck-heading">approve login passkey</h3>
-      <p class="mut">register an approve login passkey in the
-      approve login registry (server-side, casu-mcp
-      passkeys.json) — deck cards, card-bus settings, approval
-      history, and notification setup then take this passkey
-      instead of the passcode. the passcode keeps working as
-      fallback. one synced credential is the goal, not a copy
-      per device: enroll in an authenticator this device can
-      reach (phone, or a synced one like bitwarden) — a desktop
-      platform passkey (e.g. windows hello) lives on that
-      desktop only and this phone cannot detect it, so one
-      phone enrollment is what makes login work here.
-      <strong>this key signs nothing:</strong> it
-      cannot approve local-agent proposals. that takes the
-      local-agent proposal-signing approver, enrolled on the
-      laptop with <code>local-agent approve enroll</code> and
-      the one-time code card below.</p>
-      <button id="deck-register-passkey" class="primary">
-        register approve login passkey</button>
-      <p class="mut" id="deck-passkey-status"></p>`;
-    const statusEl = el.querySelector("#deck-passkey-status");
-    const btn = el.querySelector("#deck-register-passkey");
-    if (pendingRegister) {
-      pendingRegister = false;
-      statusEl.textContent = "you're in — tap register and " +
-        "approve the passkey prompt (Bitwarden / this device).";
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-    // say whether one is already registered, so a second device
-    // enrollment doesn't read as starting over (or hit a 409
-    // blind). probe failure leaves the button as-is.
-    deckFetch("/passkey/challenge", {
-      method: "POST", auth: false, body: { purpose: "login" },
-    }).then(({ status: code, body }) => {
-      if (code === 200 && body && body.registered
-          && !statusEl.textContent) {
-        statusEl.textContent = "an approve login passkey is " +
-          "already registered. if this device can already use " +
-          "it (synced authenticator), no new enrollment is " +
-          "needed — registering again is only for a credential " +
-          "this device can reach when the existing one is " +
-          "desktop platform-bound. still not a " +
-          "proposal-signing approver.";
-        btn.textContent =
-          "register a login passkey this device can use";
-      }
-    }).catch(() => {});
-    btn.addEventListener("click", async () => {
-      if (!window.PublicKeyCredential) {
-        statusEl.textContent =
-          "no passkey support in this browser; passcode login " +
-          "still works.";
-        return;
-      }
-      btn.disabled = true;
-      try {
-        const { status: code, body } = await deckFetch(
-          "/passkey/challenge", {
-            method: "POST", body: { purpose: "register" },
-          });
-        if (code === 401) { sessionExpired(); return; }
-        if (code !== 200 || !body || !body.challenge) {
-          statusEl.textContent =
-            `couldn't get a registration challenge (${code}).`;
-          return;
-        }
-        const cred = await navigator.credentials.create({
-          publicKey: passkeyRegisterOptions(body),
-        });
-        if (!cred) throw new Error("no credential returned");
-        const reg = await deckFetch("/passkey/register", {
-          method: "POST",
-          body: buildPasskeyRegistration(cred, "approve login passkey"),
-        });
-        if (reg.status === 401) { sessionExpired(); return; }
-        if (reg.status === 200) passkeyState = "registered";
-        statusEl.textContent = reg.status === 200
-          ? "approve login passkey registered (server-side " +
-            "registry). next login can use “log in with approve " +
-            "login passkey”; the passcode still works too. " +
-            "this key cannot sign local-agent proposals — " +
-            "enroll an approver on the laptop for that."
-          : reg.status === 409
-            ? "that passkey is already registered in the " +
-              "approve login registry."
-            : `registration refused (${reg.status}). passcode ` +
-              "login is unaffected.";
-      } catch (err) {
-        statusEl.textContent = "passkey registration didn't " +
-          "complete (" + ((err && err.message) || err) +
-          "). passcode login is unaffected.";
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  }
-
-  // --- bus settings (passcode session = admin) -----------------------------
+  // --- bus settings (approve:settings:write = admin) -----------------------------
   // per-surface standing answers for this phone, plus the
   // global-allow admin config. invalid values fail closed to
   // ask bus-side; grant classes can never be globally allowed.

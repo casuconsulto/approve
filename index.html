@@ -6,10 +6,10 @@
 <meta name="theme-color" content="#0a0f0a">
 <meta name="robots" content="noindex, nofollow">
 <title>approve — local-agent phone approval</title>
-<meta name="description" content="passkey approval page for oz's local-agent: approve, narrow, or deny a grant proposal; approve or deny a signed self-update, an exec program allowlist, or a temporary ssh shell grant; enroll a key; revoke all grants. deck cards parked on the laptop are answerable here too, behind the approve passcode, with a read-only approval history + pending explorer.">
+<meta name="description" content="passkey approval page for oz's local-agent: approve, narrow, or deny a grant proposal; approve or deny a signed self-update, an exec program allowlist, or a temporary ssh shell grant; enroll a key; revoke all grants. deck cards parked on the laptop are answerable here too, behind the unified-auth IdP login (auth.casuconsulto.click), with a read-only approval history + pending explorer.">
 <link rel="canonical" href="https://approve.casuconsulto.click/">
 <meta property="og:title" content="approve — local-agent phone approval">
-<meta property="og:description" content="passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the approve login passkey.">
+<meta property="og:description" content="passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the unified-auth IdP login.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://approve.casuconsulto.click/">
 <meta property="og:image" content="https://approve.casuconsulto.click/icons/og-image.png">
@@ -18,7 +18,7 @@
 <meta property="og:image:alt" content="approve icon">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="approve — local-agent phone approval">
-<meta name="twitter:description" content="passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the approve login passkey.">
+<meta name="twitter:description" content="passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the unified-auth IdP login.">
 <meta name="twitter:image" content="https://approve.casuconsulto.click/icons/og-image.png">
 <link rel="icon" type="image/png" href="/icons/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -33,13 +33,13 @@
 <main>
   <header>
     <h1>approve<span class="glitch" aria-hidden="true">_</span></h1>
-    <p class="sub">local-agent phone approval. two separate passkey
-    registries live here: the <strong>local-agent proposal-signing
+    <p class="sub">local-agent phone approval. two separate trust
+    domains live here: the <strong>local-agent proposal-signing
     approver</strong> (pinned in approvers.json on the laptop — the
-    only key that signs proposals) and the <strong>approve login
-    passkey</strong> (server-side — opens deck cards, signs
-    nothing). this page and the relay are plumbing that can drop a
-    message, never forge one.</p>
+    only key that signs proposals) and the <strong>unified-auth
+    IdP session</strong> (auth.casuconsulto.click, client approve —
+    opens deck cards, signs nothing). this page and the relay are
+    plumbing that can drop a message, never forge one.</p>
   </header>
 
   <div id="status" role="status" aria-live="polite"></div>
@@ -61,9 +61,9 @@
       <p>this is the <strong>proposal-signing</strong> registry
       (approvers.json on the laptop) — the key that can approve
       grant/update/exec/ssh proposals. it is <strong>not</strong>
-      the approve login passkey from deck cards; saving a passkey
-      there does not enroll an approver, and the laptop will
-      refuse its signatures as unenrolled.</p>
+      the IdP login that opens deck cards; that session signs
+      nothing and does not enroll an approver, and the laptop
+      will refuse any other key's signatures as unenrolled.</p>
       <p>guided flow, in order:</p>
       <ol>
         <li>on the laptop, in an elevated window, run
@@ -73,7 +73,7 @@
         link / scan the qr the cli prints) — within 5 minutes.</li>
         <li>create the passkey in your authenticator (Bitwarden /
         phone) and let it test-sign. this creates a <em>new</em>
-        credential, separate from any approve login passkey.
+        credential — the IdP login session is not a signing key.
         create it on the phone (or in a synced authenticator) if
         the phone signs proposals: a desktop platform passkey
         (e.g. windows hello) lives on that desktop only and this
@@ -105,13 +105,13 @@
              autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx"
              inputmode="text">
       <button id="notify-btn" class="primary">enable notifications</button>
-      <button id="notify-passkey-btn" type="button">enable with approve login passkey</button>
+      <button id="notify-session-btn" type="button">enable while signed in</button>
       <p class="mut">get a code from the local cli on the laptop:
       <code>local-agent approve notify-code</code> — or use the
-      login-passkey button once an approve login passkey is
-      registered (deck cards above: tap register an approve login
-      passkey, passcode once). the local-agent approver key does
-      not work for this — different registry. either one ties
+      signed-in button after logging in to deck cards above
+      (auth.casuconsulto.click). the local-agent approver key does
+      not work for this — signing is a separate trust domain.
+      either one ties
       this device's subscription to you; without one the relay
       won't accept it.</p>
     </div>
@@ -120,7 +120,7 @@
       <h2>revoke all grants</h2>
       <p>kills every live grant on the node and cancels any pending request.
       signed with your local-agent approver passkey (not the
-      approve login passkey); only ever narrows access.</p>
+      IdP login session); only ever narrows access.</p>
       <label for="home-node">node id</label>
       <input id="home-node" type="text" autocomplete="off" autocapitalize="none"
              spellcheck="false" placeholder="node name">
@@ -131,8 +131,8 @@
     sends you (<code>?request=…</code>) and signs with the
     local-agent approver key. nothing to sign here without one, on
     purpose: no chat ask, no proposal. deck cards above are the laptop's
-    approval queue mirrored behind the approve login passkey /
-    passcode — answering one signs nothing.</p>
+    approval queue mirrored behind the IdP login
+    (auth.casuconsulto.click) — answering one signs nothing.</p>
   </section>
 
   <!-- proposal -->

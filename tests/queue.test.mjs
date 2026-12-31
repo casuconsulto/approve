@@ -145,7 +145,7 @@ test("override process: select one queued ssh, warning, caps, admission copy", (
   // deliberate: understanding checkbox + disabled sign button
   assert.ok(html.includes('id="queue-understand"'));
   assert.match(html, /id="queue-override-btn" class="danger" disabled/);
-  assert.match(html, /local-agent approver passkey \(not\s+the approve login passkey\)/);
+  assert.match(html, /local-agent approver passkey \(not\s+the IdP login session\)/);
 });
 
 test("unavailable view names the old-agent case, offers no signing", () => {

@@ -9,8 +9,8 @@ approves, narrows, or denies that proposal on this page with a passkey
 manager). live at https://approve.casuconsulto.click
 
 this repo is only the static web page. the laptop program, the relay
-that carries proposals and answers, and the server that stores login
-credentials all live in other repos (see "related" below).
+that carries proposals and answers, and the identity provider that
+handles login all live in other repos (see "related" below).
 
 ## what it does
 
@@ -61,24 +61,28 @@ credentials all live in other repos (see "related" below).
 - **revoke all**: the bare page can sign a revoke-all for a laptop node,
   cancelling every outstanding grant. it only ever narrows access.
 - **deck cards**: approval/dialogue cards parked by **casu-deck** (oz's
-  desktop companion app) can also be answered here, behind a passcode
-  or login passkey, with a read-only approval history and pending list.
+  desktop companion app) can also be answered here, behind the
+  unified-auth IdP login (auth.casuconsulto.click, client approve),
+  with a read-only approval history and pending list. login is a
+  top-level navigation through the relay backend, which runs the
+  code+PKCE flow and returns the session bearer in the url fragment.
   these answers are session-authenticated, not passkey-signed, and can
   never mint a grant.
 - **push notifications**: an installable PWA; a push tap opens the
   specific proposal or card. the notification itself carries no
   authority — approving still takes the passkey ceremony.
 
-## two kinds of passkey (important)
+## two trust domains (important)
 
-the page touches two separate passkey registries that are easy to
+the page touches two separate trust domains that are easy to
 confuse, so the ui labels which one each surface uses:
 
-- **approve login passkey** — stored server-side; only opens this page's
-  session (deck cards, history, settings). it signs nothing.
+- **unified-auth IdP session** — auth.casuconsulto.click, client
+  approve; only opens this page's session (deck cards, history,
+  settings). it signs nothing.
 - **local-agent approver passkey** — stored on the laptop; the only keys
   that can sign proposals and revoke-all. signing ceremonies only offer
-  enrolled approver credentials, so a login passkey can't be picked by
+  enrolled approver credentials, so another passkey can't be picked by
   mistake.
 
 the signing credential is bound to the exact host
@@ -109,7 +113,7 @@ never a stale copy.
 index.html            the page (all views)
 assets/app.js         main ui logic
 assets/canonical.js   proposal encoding, byte-matched to local-agent
-assets/registries.js  the two-passkey-registry wording and rules
+assets/registries.js  the trust-domain separation wording and rules
 assets/deck.js        deck-card rendering/validation (pure half)
 assets/history.js     approval-history shaping (pure half)
 assets/errors.js      error wording (gone / relay / ceremony failures)

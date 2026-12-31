@@ -11,10 +11,7 @@ import {
   partitionCards, normalizeExpMs, sessionUsable, APPROVAL_KEY,
   normalizeBusCard, scheduledLabel, parseStanding,
   formatStanding, buildBusAnswerPayload,
-  passkeyLoginOptions, passkeyRegisterOptions,
-  buildPasskeyAssertion, buildPasskeyRegistration,
-  b64urlEncodeBytes, b64urlDecodeBytes, PASSKEY_RP_ID,
-  deckLoginHtml, deckLoginPasskeyHtml,
+  deckLoginUrl, deckLoginHtml, parseDeckFragment,
 } from "../assets/deck.js";
 
 const NOW = Date.parse("2026-12-16T23:30:00Z");
@@ -289,7 +286,7 @@ test("buildBusAnswerPayload: hash-bound signed structure, null signature", () =>
   assert.equal(payload.card_hash, "deadbeef");
   assert.deepEqual(payload.signed_answer, {
     card_id: "cmd-9", card_hash: "deadbeef", decision: "yes",
-    surface: "phone", auth_method: "passcode-session",
+    surface: "phone", auth_method: "idp-session",
     signature: null,
   });
 });
@@ -305,141 +302,79 @@ test("resolvedWording: bus mechanisms named honestly", () => {
     /vetoed on phone/);
 });
 
-test("buildBusAnswerPayload: passkey session names itself, still unsigned", () => {
+test("buildBusAnswerPayload: auth_method is idp-session " +
+     "regardless of the arg, still unsigned", () => {
   const card = approvalCard({ id: "cmd-9" });
   const answers = { [APPROVAL_KEY]: { decision: "yes" } };
-  const payload = buildBusAnswerPayload(card, answers, "passkey-session");
-  assert.equal(payload.signed_answer.auth_method, "passkey-session");
-  assert.equal(payload.signed_answer.signature, null);
-  // unknown methods fail closed to passcode-session
-  assert.equal(
-    buildBusAnswerPayload(card, answers, "whatever")
-      .signed_answer.auth_method,
-    "passcode-session");
+  for (const arg of [undefined, "idp-session", "passcode-session",
+                     "passkey-session", "whatever"]) {
+    const payload = buildBusAnswerPayload(card, answers, arg);
+    assert.equal(payload.signed_answer.auth_method, "idp-session");
+    assert.equal(payload.signed_answer.signature, null);
+  }
 });
 
-test("passkey options: rp, UV required, allow/exclude credentials", () => {
-  const challengeBody = {
-    challenge: b64urlEncodeBytes(new Uint8Array(32).fill(7)),
-    rp_id: PASSKEY_RP_ID,
-    allow_credentials: [b64urlEncodeBytes(new Uint8Array([1, 2, 3]))],
-    exclude_credentials: [b64urlEncodeBytes(new Uint8Array([1, 2, 3]))],
-  };
-  const login = passkeyLoginOptions(challengeBody);
-  assert.equal(login.rpId, "approve.casuconsulto.click");
-  assert.equal(login.userVerification, "required");
-  assert.deepEqual([...login.challenge], Array(32).fill(7));
-  assert.equal(login.allowCredentials.length, 1);
-  assert.deepEqual([...login.allowCredentials[0].id], [1, 2, 3]);
-  // oz dec 20 shared-auth shape: transports preserved on every
-  // descriptor so desktop offers cross-device qr (hybrid)
-  assert.deepEqual(login.allowCredentials[0].transports,
-    ["internal", "hybrid"]);
-
-  const register = passkeyRegisterOptions(challengeBody);
-  assert.equal(register.rp.id, "approve.casuconsulto.click");
-  assert.equal(register.attestation, "none");
-  assert.equal(register.authenticatorSelection.userVerification,
-    "required");
-  // residentKey required, not preferred: discoverable/synced,
-  // one credential everywhere, no per-device copy
-  assert.equal(register.authenticatorSelection.residentKey, "required");
-  assert.equal(
-    register.authenticatorSelection.authenticatorAttachment, undefined);
-  assert.deepEqual(register.pubKeyCredParams.map((p) => p.alg),
-    [-7, -8, -257]);
-  assert.equal(register.excludeCredentials.length, 1);
-  assert.deepEqual(register.excludeCredentials[0].transports,
-    ["internal", "hybrid"]);
-  // bitwarden entry must say approve, not dashboard (dec 18)
-  assert.equal(register.user.displayName, "oz (approve login)");
-  assert.equal(new TextDecoder().decode(register.user.id),
-    "oz-approve");
+// unified-auth slice 2: one door — a top-level navigation to
+// the backend login leg, which runs code+PKCE against
+// auth.casuconsulto.click as client approve and returns the
+// session bearer in the fragment. no passcode form, no
+// approve-login passkey.
+test("deckLoginUrl: backend auth/login with a safe return", () => {
+  assert.equal(deckLoginUrl(),
+    "https://mcp.casuconsulto.click/deck-cards/v1/auth/login" +
+    "?return=%2F");
+  assert.equal(deckLoginUrl("/?deck=abc123"),
+    "https://mcp.casuconsulto.click/deck-cards/v1/auth/login" +
+    "?return=%2F%3Fdeck%3Dabc123");
+  // protocol-relative and absolute returns never leave the origin
+  for (const bad of ["//evil.example/x", "https://evil.example/x",
+                     "http://evil.example", "evil.example",
+                     "", null, undefined, 42]) {
+    assert.equal(deckLoginUrl(bad),
+      "https://mcp.casuconsulto.click/deck-cards/v1/auth/login" +
+      "?return=%2F", String(bad));
+  }
 });
 
-test("passkey payload builders: b64url assertion + registration", () => {
-  const cred = {
-    rawId: new Uint8Array([9, 8, 7]).buffer,
-    response: {
-      authenticatorData: new Uint8Array([1]).buffer,
-      clientDataJSON: new Uint8Array([2]).buffer,
-      signature: new Uint8Array([3]).buffer,
-      attestationObject: new Uint8Array([4]).buffer,
-    },
-  };
-  assert.deepEqual(buildPasskeyAssertion(cred), {
-    credential_id: b64urlEncodeBytes(new Uint8Array([9, 8, 7])),
-    authenticator_data: b64urlEncodeBytes(new Uint8Array([1])),
-    client_data_json: b64urlEncodeBytes(new Uint8Array([2])),
-    signature: b64urlEncodeBytes(new Uint8Array([3])),
-  });
-  const registration = buildPasskeyRegistration(cred, "approve passkey");
-  assert.equal(registration.attestation_object,
-    b64urlEncodeBytes(new Uint8Array([4])));
-  assert.equal(registration.label, "approve passkey");
-  // no getTransports on this mock: sends none, never invents
-  assert.deepEqual(registration.transports, []);
-  // transports preserved end to end when the authenticator says
-  const withTransports = buildPasskeyRegistration({
-    rawId: cred.rawId,
-    response: { ...cred.response,
-      getTransports: () => ["internal", "hybrid", 42, ""] },
-  }, "approve passkey");
-  assert.deepEqual(withTransports.transports, ["internal", "hybrid"]);
-  const throwing = buildPasskeyRegistration({
-    rawId: cred.rawId,
-    response: { ...cred.response,
-      getTransports: () => { throw new Error("nope"); } },
-  }, "approve passkey");
-  assert.deepEqual(throwing.transports, []);
-  // round trip
-  assert.deepEqual(
-    [...b64urlDecodeBytes(b64urlEncodeBytes(new Uint8Array([255, 0, 128])))],
-    [255, 0, 128]);
+test("login: one log-in link to the IdP, no passcode/passkey form", () => {
+  const html = deckLoginHtml({ returnTo: "/?deck=abc123" });
+  const links = html.match(/<a href="[^"]*">/g) || [];
+  assert.equal(links.length, 1);
+  assert.ok(html.includes(`href="${deckLoginUrl("/?deck=abc123")}"`));
+  assert.match(html, /id="deck-login-btn" class="primary"/);
+  assert.match(html, />\s*log in<\/button>/);
+  // the retired doors stay retired
+  assert.doesNotMatch(html, /<form/);
+  assert.doesNotMatch(html, /passcode/);
+  assert.doesNotMatch(html, /deck-passkey/);
+  assert.doesNotMatch(html, /type="password"/);
+  assert.doesNotMatch(html, /type="submit"/);
+  // wording: IdP named, signs nothing, separate approver key
+  assert.match(html, /auth\.casuconsulto\.click/);
+  assert.match(html, /sign nothing/);
+  assert.match(html, /cannot mint a grant/);
+  assert.match(html, /separate\s+approver key enrolled on the laptop/);
 });
 
-// dec 18 auth trap: passkey button primary on top + failure
-// re-render wiping the typed passcode read as "passcode stopped
-// working". pin the fixed shape.
-test("login: passcode form first/primary, passkey secondary", () => {
-  const html = deckLoginHtml({ passkeyState: "registered" });
-  const formAt = html.indexOf('id="deck-login-form"');
-  const passkeyAt = html.indexOf('id="deck-passkey-login-btn"');
-  assert.ok(formAt !== -1 && passkeyAt !== -1 && formAt < passkeyAt);
-  // passcode submit is the primary button; enter submits the form
-  assert.match(html, /<button id="deck-login-btn" class="primary"\s+type="submit">log in with passcode<\/button>/);
-  // passkey button is not primary and cannot submit the form
-  assert.match(html, /<button id="deck-passkey-login-btn" type="button">/);
-  assert.doesNotMatch(html, /deck-passkey-login-btn" class="primary"/);
-  assert.match(html, /approve passcode/);
-  assert.doesNotMatch(html, /dashboard passcode/);
-});
-
-test("login: unregistered passkey is an enabled register path", () => {
-  // dec 18 evening: greyed-out read as broken; login registry
-  // was genuinely empty. later dec 18: the inverse conflation —
-  // a login passkey saved here was used to sign an ssh proposal
-  // and refused as unenrolled. labels must name both registries.
-  const html = deckLoginHtml({ passkeyState: "unregistered" });
-  assert.match(html,
-    /<button id="deck-passkey-register-btn" type="button">/);
-  assert.doesNotMatch(html, /deck-passkey-register-btn"[^>]*disabled/);
-  assert.match(html, /no approve login passkey registered yet/);
-  assert.match(html, /local-agent proposal-signing approver/);
-  assert.match(html, /signs nothing/);
-  // passcode form still fully present and submittable
-  assert.match(html, /type="submit">log in with passcode/);
-  assert.match(deckLoginPasskeyHtml("unsupported"), /disabled/);
-  assert.match(deckLoginPasskeyHtml("unsupported"),
-    /no passkey support in this browser/);
-});
-
-test("login: typed passcode preserved (attr-escaped) on re-render", () => {
+test("login: message banner and wrapped detail shape", () => {
   const html = deckLoginHtml({
-    message: "<strong>passkey refused.</strong>",
-    passkeyState: "registered",
-    passcodeValue: '12"34<5',
-  });
-  assert.match(html, /value="12&quot;34&lt;5"/);
-  assert.match(html, /banner red/);
+    message: "<strong>session expired.</strong>", wrap: true });
+  assert.match(html, /<div class="card"><h2>deck cards<\/h2>/);
+  assert.match(html, /banner red"><strong>session expired\./);
+  assert.equal((html.match(/<a href=/g) || []).length, 1);
+});
+
+test("parseDeckFragment: token, error, and neither", () => {
+  assert.deepEqual(
+    parseDeckFragment("#deck_token=abc.def&deck_exp=1893456000"),
+    { token: "abc.def", exp: "1893456000" });
+  assert.deepEqual(parseDeckFragment("#deck_token=abc"),
+    { token: "abc", exp: null });
+  assert.deepEqual(
+    parseDeckFragment("#deck_login_error=no-approve-scope"),
+    { error: "no-approve-scope" });
+  assert.equal(parseDeckFragment(""), null);
+  assert.equal(parseDeckFragment("#"), null);
+  assert.equal(parseDeckFragment(null), null);
+  assert.equal(parseDeckFragment("#deck=abc123"), null);
 });

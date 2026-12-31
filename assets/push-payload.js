@@ -13,7 +13,7 @@
 //
 // two doorbells share this origin: local-agent proposals
 // (url ?request=<id>, passkey-signed) and casu-deck cards
-// (url ?deck=<phone_id>, passcode session, nothing signed). the
+// (url ?deck=<phone_id>, IdP session, nothing signed). the
 // url is how the payload says which one rang; wording follows it,
 // because grant wording on a deck card ("nothing approved until
 // your passkey signs", "nothing was granted" on expiry) would be

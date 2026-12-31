@@ -7,7 +7,7 @@
     "manifest_asset": "manifest.webmanifest",
     "identity": {
       "title": "approve — local-agent phone approval",
-      "description": "passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the approve login passkey.",
+      "description": "passkey approval page for oz's local-agent: approve, narrow, or deny proposals; deck cards behind the unified-auth IdP login.",
       "canonical_url": "https://approve.casuconsulto.click/",
       "image": "https://approve.casuconsulto.click/icons/og-image.png",
       "image_alt": "approve icon",

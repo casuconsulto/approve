@@ -515,7 +515,7 @@ export function queueSectionHtml(state, opts = {}) {
     <button id="queue-override-btn" class="danger" disabled>
       sign cap override with passkey</button>
     <p class="mut">signed with the local-agent approver passkey (not
-      the approve login passkey). no override is ever initiated by
+      the IdP login session). no override is ever initiated by
       tacitus, the agent, or the relay — only here, by you.</p>`
   : `<p class="mut">no queued ssh proposal to admit, so there is
       nothing to override. the cap stays ${state.maxLiveSsh}.</p>`;

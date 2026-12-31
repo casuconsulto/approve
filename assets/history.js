@@ -10,10 +10,10 @@
 // to /?request=<id> (passkey signing, unchanged), deck/bus
 // cards to /?deck=<id>.
 //
-// auth is the existing approve session: the relay-issued
-// bearer (passcode or passkey login) is the deck_cards
-// session, which the ledger already accepts as the phone
-// surface principal — no second credential, no new route.
+// auth is the existing approve session: the bearer from the
+// unified-auth IdP login is the deck_cards session, which the
+// ledger already accepts as the phone surface principal — no
+// second credential, no new route.
 //
 // ledger shape: one row per event, a proposal appends a
 // pending event and its resolution appends a second event

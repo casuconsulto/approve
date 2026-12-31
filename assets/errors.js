@@ -133,7 +133,7 @@ export function relayErrorHtml(kind, status) {
           `check the cli window; if the code is right, start a fresh ` +
           `ceremony with <code>local-agent approve enroll</code>. ` +
           `(this code enrolls a proposal-signing approver; the ` +
-          `approve login passkey registers in deck cards instead.)`;
+          `deck cards open with the IdP login instead.)`;
       case "revocation":
         return `<strong>relay has no revocation mailbox (http 404).</strong> ` +
           `the signed revoke-all was not stored, so live grants are still ` +

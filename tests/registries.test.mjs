@@ -1,9 +1,10 @@
-// registry separation pins (dec 18 2026 conflation incident):
-// the approve login passkey (casu-mcp passkeys.json) and the
-// local-agent proposal-signing approver (laptop approvers.json)
-// share an rp, so separation has to be enforced by
-// allowCredentials and named in every surface that offers
-// either one.
+// trust-domain separation pins (dec 18 2026 conflation
+// incident; unified-auth slice 2 retired the login passkey):
+// the IdP session (auth.casuconsulto.click, client approve)
+// opens deck cards and signs nothing; the local-agent
+// proposal-signing approver (laptop approvers.json) is the
+// only signing key, enforced by allowCredentials and named
+// in every surface that offers either one.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -11,20 +12,22 @@ import {
   PASSKEY_TRANSPORTS, DEVICE_BOUND_NOTE,
   approverCredentialDescriptors, approverRegistryBannerHtml,
 } from "../assets/registries.js";
-import { deckLoginHtml, passkeyRegisterOptions } from "../assets/deck.js";
+import { deckLoginHtml } from "../assets/deck.js";
 
 const decode = (id) => new TextEncoder().encode(id);
 
 test("registries: distinct labels, stores, authority", () => {
-  assert.equal(LOGIN_REGISTRY.label, "approve login passkey");
+  assert.equal(LOGIN_REGISTRY.label, "unified-auth IdP session");
   assert.equal(APPROVER_REGISTRY.label,
     "local-agent proposal-signing approver");
   assert.notEqual(LOGIN_REGISTRY.store, APPROVER_REGISTRY.store);
-  assert.match(LOGIN_REGISTRY.store, /passkeys\.json/);
+  assert.match(LOGIN_REGISTRY.store, /auth\.casuconsulto\.click/);
+  assert.match(LOGIN_REGISTRY.store, /client approve/);
   assert.match(APPROVER_REGISTRY.store, /approvers\.json/);
   assert.equal(LOGIN_REGISTRY.signsProposals, false);
   assert.equal(APPROVER_REGISTRY.signsProposals, true);
-  assert.match(REGISTRY_SEPARATION_NOTE, /approve login passkey/);
+  assert.match(REGISTRY_SEPARATION_NOTE, /unified-auth IdP session/);
+  assert.match(REGISTRY_SEPARATION_NOTE, /auth\.casuconsulto\.click/);
   assert.match(REGISTRY_SEPARATION_NOTE,
     /local-agent proposal-signing approver/);
   assert.match(REGISTRY_SEPARATION_NOTE, /signs nothing/);
@@ -63,39 +66,27 @@ test("banner: silent when constrained, enroll path when empty, " +
   assert.match(empty, /no local-agent approver is enrolled/);
   assert.match(empty, /approvers\.json/);
   assert.match(empty, /local-agent approve enroll/);
-  assert.match(empty, /approve login passkey cannot sign/);
+  assert.match(empty, /IdP login session cannot sign/);
   const unknown = approverRegistryBannerHtml({});
   assert.match(unknown, /pick the local-agent approver credential/);
-  assert.match(unknown, /not the approve login passkey/);
+  assert.match(unknown, /not another passkey/);
   assert.match(unknown, /burns this proposal/);
 });
 
-test("login surface names the login registry and its limit", () => {
-  const unregistered = deckLoginHtml({ passkeyState: "unregistered" });
-  assert.match(unregistered,
-    /register an approve login passkey/);
-  assert.match(unregistered, /signs nothing/);
-  assert.match(unregistered,
-    /local-agent proposal-signing approver/);
-  const registered = deckLoginHtml({ passkeyState: "registered" });
-  assert.match(registered, /log in with approve login passkey/);
-});
-
-test("login registration names itself in the authenticator", () => {
-  const opts = passkeyRegisterOptions({
-    challenge: "AA", rp_id: "approve.casuconsulto.click",
-    allow_credentials: [],
-  });
-  assert.match(opts.rp.name, /approve login/);
-  assert.match(opts.user.displayName, /approve login/);
-  assert.doesNotMatch(opts.rp.name, /local-agent/);
+test("login surface names the IdP and its limit", () => {
+  const html = deckLoginHtml({});
+  assert.match(html, /log in via auth\.casuconsulto\.click/);
+  assert.match(html, /sign nothing/);
+  assert.match(html, /separate\s+approver key/);
+  assert.doesNotMatch(html, /passcode/);
+  assert.doesNotMatch(html, /deck-passkey/);
 });
 
 test("device-bound note: desktop platform key invisible on phone, " +
      "one phone enrollment is the fix", () => {
   assert.match(DEVICE_BOUND_NOTE, /desktop platform authenticator/);
   assert.match(DEVICE_BOUND_NOTE, /cannot detect or use it/);
-  assert.match(DEVICE_BOUND_NOTE, /enroll once on the phone/);
+  assert.match(DEVICE_BOUND_NOTE, /enroll an approver once\s+on the phone/);
   assert.match(DEVICE_BOUND_NOTE, /cross-device \(qr\)/);
 });
 

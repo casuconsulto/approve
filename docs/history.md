@@ -7,6 +7,23 @@ description.
 
 ---
 
+## unified-auth cutover (dec 31 2026, slice 2 cluster F)
+
+deck-card login is now the unified-auth IdP: a top-level
+navigation to the casu-mcp backend
+(`GET /deck-cards/v1/auth/login`), which runs code+PKCE
+against auth.casuconsulto.click as client approve and
+returns the session bearer in the url fragment. the approve
+passcode form and the approve-login passkey (casu-mcp
+`passkeys.json`) are removed; bus answers name their auth
+method `idp-session` and still sign nothing. the
+local-agent proposal-signing approver is untouched — same
+laptop `approvers.json`, same narrow rp
+`approve.casuconsulto.click`, same local enrollment
+ceremony, still the only key that signs. entries below
+that describe the passcode / login-passkey era are
+historical.
+
 # approve
 
 passkey approval page for oz's local-agent — https://approve.casuconsulto.click
